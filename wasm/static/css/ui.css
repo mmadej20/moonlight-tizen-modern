@@ -1352,6 +1352,65 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     letter-spacing: 0;
 }
 
+/* The dialog of an update: the title and the button stay, and the release notes scroll between them (Up and Down). An edge of the
+   text fades where more of it waits, by a mask that follows two classes */
+#updateAppDialog[open] {
+    display: flex;
+    flex-direction: column;
+    width: 1100px;
+    overflow: hidden;
+}
+
+#updateAppDialog .mdl-dialog__content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    outline: none;
+}
+
+#updateAppDialog .mdl-dialog__content::-webkit-scrollbar {
+    display: none;
+}
+
+#updateAppDialog .mdl-dialog__content.has-more-below {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
+}
+
+#updateAppDialog .mdl-dialog__content.has-more-above {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 72px);
+    mask-image: linear-gradient(to bottom, transparent, #000 72px);
+}
+
+#updateAppDialog .mdl-dialog__content.has-more-above.has-more-below {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 72px, #000 calc(100% - 72px), transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 72px, #000 calc(100% - 72px), transparent);
+}
+
+#updateAppDialog .mdl-dialog__actions {
+    flex: none;
+}
+
+.release-notes__heading, .release-notes__item {
+    display: block;
+}
+
+.release-notes__heading {
+    margin-top: 20px;
+    font-weight: 700;
+    color: var(--ui-text);
+}
+
+.release-notes__item {
+    margin-top: 6px;
+    padding-left: 20px;
+    text-indent: -20px;
+}
+
+.release-notes__item--nested {
+    padding-left: 54px;
+}
+
 /* The fields of the dialog that adds a host */
 #ipAddressInputField {
     display: block;

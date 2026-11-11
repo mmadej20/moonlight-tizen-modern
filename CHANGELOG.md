@@ -2,6 +2,12 @@
 
 All notable changes to Moonlight Tizen Modern are documented in this file. This project is a fork of [brightcraft/moonlight-tizen](https://github.com/brightcraft/moonlight-tizen): its version numbers start again at 1.0.0, and what happened before the fork is kept below under [Upstream changelog](#upstream-changelog).
 
+## Unreleased
+
+### Fixed
+- Long release notes were cut off in the dialog of an update: the text could not be moved with the remote. The title and the Close button stay in place now, and Up and Down move the notes between them. An edge of the text fades where more of it waits
+- The notes are laid out as the changelog writes them: a heading for every group of changes, and points under points. The marks of Markdown no longer show, and the text is put into the page as text
+
 ## v1.1.1
 
 ### Fixed

@@ -1789,11 +1789,12 @@ const Views = {
     view: new ListView(() => [
       'closeUpdateApp'
     ]),
+    // The release notes can be longer than the dialog: Up and Down move the text, and the Close button keeps the focus
     up: function() {
-      blurElement('closeUpdateApp');
+      scrollDialogContent('updateAppDialog', -1);
     },
     down: function() {
-      focusElement('closeUpdateApp');
+      scrollDialogContent('updateAppDialog', 1);
     },
     left: function() {},
     right: function() {},

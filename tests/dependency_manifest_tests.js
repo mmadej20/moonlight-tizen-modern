@@ -53,6 +53,7 @@ const expectedJavaScriptSuites = [
   'tests/ui_gamepad_stream_pause_tests.js',
   'tests/ui_reliability_behavior_tests.js',
   'tests/ui_reliability_wiring_tests.js',
+  'tests/update_dialog_tests.js',
   'tests/upstream_ui_integration_tests.js',
   'tests/upstream_v118_integration_tests.js',
   'tests/upstream_v120_integration_tests.js',

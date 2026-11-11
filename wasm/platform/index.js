@@ -2089,19 +2089,31 @@ function extractReleaseNotes(releaseNotes) {
   if (!match) {
     return null;
   }
-  // Clean and format each release note line into a user-friendly bullet list
+  // Clean and format each release note line into a user-friendly bullet list. The text comes from the network and is put into the
+  // page as HTML, so it is escaped; the marks of Markdown that would show as they are (the ticks around code) are taken out
   return match[1].split('\n').map(line => {
-	  let cleaned = line.trim();
-	  // Remove contributor attribution and PR references
-	  cleaned = cleaned.replace(/\s+by\s+@[^]+$/i, '');
-	  // Convert list item to bullet point
-	  cleaned = cleaned.replace(/^-\s*/, '• ');
-	  // Add trailing period if missing
-	  if (cleaned && !cleaned.endsWith('.')) {
-	    cleaned += '.';
-	  }
-	  return cleaned;
-  }).filter(line => line !== '').join('<br>');
+    // A point under another point keeps its place under it
+    const nested = /^\s{2,}[-*]\s/.test(line);
+    let cleaned = line.trim().replace(/`/g, '');
+    if (!cleaned) {
+      return '';
+    }
+    // A heading of a group of changes (Added, Fixed, ...) is a line of its own, without a bullet
+    const heading = cleaned.match(/^#{2,}\s*(.+)$/);
+    if (heading) {
+      return '<span class="release-notes__heading">' + escapeHTML(heading[1]) + '</span>';
+    }
+    // Remove contributor attribution and PR references
+    cleaned = cleaned.replace(/\s+by\s+@[^]+$/i, '');
+    // Take the mark of the list item off; the bullet is put back below
+    cleaned = cleaned.replace(/^[-*]\s*/, '');
+    // Add trailing period if missing
+    if (cleaned && !/[.:!?]$/.test(cleaned)) {
+      cleaned += '.';
+    }
+    return '<span class="release-notes__item' + (nested ? ' release-notes__item--nested' : '') + '">' +
+      (nested ? '◦ ' : '• ') + escapeHTML(cleaned) + '</span>';
+  }).filter(line => line !== '').join('');
 }
 
 // Format the update timestamp into a readable string as "dd/mm/yyyy hh:mm"
@@ -2222,7 +2234,7 @@ function updateAppDialog(latestVersion, releaseNotes) {
   // Update the dialog text dynamically
   $('#updateAppDialogText').html(
 	t('Version %1$s is now available! Update manually to enjoy new features and improvements.<br><br>', latestVersion) + 
-	t('<strong>What\'s Changed:</strong><br>%1$s', releaseNotes)
+	t('<strong>What\'s Changed:</strong><br>%1$s', '<span class="release-notes">' + releaseNotes + '</span>')
   );
 
   // Set up the Close button
@@ -2244,8 +2256,34 @@ function updateAppDialog(latestVersion, releaseNotes) {
   // Show the dialog and push the view
   updateAppDialogOverlay.css('display', 'flex');
   updateAppDialog[0].showModal();
+  // Long notes scroll inside the dialog (Up and Down of the remote or the pad): every opening starts at the top, and the dialog
+  // says with a class whether there is more to see below
+  var updateAppDialogContent = updateAppDialog.find('.mdl-dialog__content')[0];
+  updateAppDialogContent.scrollTop = 0;
+  updateDialogScrollHints(updateAppDialogContent);
   isDialogOpen = true;
   Navigation.push(Views.UpdateMoonlightDialog);
+}
+
+// Moves the text of a dialog that is longer than the dialog. direction: -1 is up, 1 is down. A step is a third of what is visible,
+// so that the eye keeps its place in the text
+function scrollDialogContent(dialogId, direction) {
+  var dialog = document.getElementById(dialogId);
+  var content = dialog ? dialog.querySelector('.mdl-dialog__content') : null;
+  if (!content) {
+    return;
+  }
+  var step = Math.max(80, Math.round(content.clientHeight / 3));
+  var last = Math.max(0, content.scrollHeight - content.clientHeight);
+  content.scrollTop = Math.max(0, Math.min(last, content.scrollTop + direction * step));
+  updateDialogScrollHints(content);
+}
+
+// Marks the text of a dialog with whether more of it is above and below what is visible: the style fades that edge
+function updateDialogScrollHints(content) {
+  var last = Math.max(0, content.scrollHeight - content.clientHeight);
+  content.classList.toggle('has-more-above', content.scrollTop > 1);
+  content.classList.toggle('has-more-below', content.scrollTop < last - 1);
 }
 
 // Check for updates when the Check for Updates button is pressed
