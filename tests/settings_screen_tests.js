@@ -31,7 +31,7 @@ assert(settings.indexOf('id="settings-hints"') > settings.indexOf('id="aboutSett
 
 // The navigation looks for the list of a menu as the fourth child of its row (label, hint, field, menu): the order stays
 const menus = ['videoResolutionMenu', 'videoFramerateMenu', 'videoBitrateMenu', 'languageMenu', 'audioBackendMenu', 'audioConfigMenu',
-  'audioJitterMenu', 'videoCodecMenu'];
+  'audioJitterMenu', 'videoCodecMenu', 'virtualDisplayMenu', 'scaleFactorMenu'];
 for (const menu of menus) {
   const row = new RegExp('<label[^>]*>[\\s\\S]*?</label>\\s*<span class="mdl-list__item-text-body"[^>]*>[\\s\\S]*?</span>\\s*<div id="' + menu + '">[\\s\\S]*?</div>\\s*<(ul|div) class="' + menu + ' ');
   assert(row.test(settings), menu + ' is followed by its list in the order that the navigation expects');

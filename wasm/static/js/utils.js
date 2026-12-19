@@ -296,6 +296,43 @@ function getConnectedGamepadMask() {
   return mask;
 }
 
+// Identifies Sony DualSense / DualShock / PlayStation controllers from the browser Gamepad ID string.
+function isPlayStationGamepadId(gamepadId) {
+  if (!gamepadId || typeof gamepadId !== 'string') {
+    return false;
+  }
+  var lower = gamepadId.toLowerCase();
+  if (/xbox|microsoft|nintendo|switch|pro controller|(?:vendor:\s*|vid[_:]|0x|\b)(?:045e|057e)(?:\b|[-_])/.test(lower)) {
+    return false;
+  }
+  if (/(?:vendor:\s*|vid[_:]|0x|\b)054c(?:\b|[-_])/.test(lower)) {
+    return true;
+  }
+  if (/dualsense|dualshock|playstation|\bps[45]\b|^wireless controller\b/.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+// Returns a bitmask (subset of activeMask) for connected PlayStation controllers to pass as Vibepollo psmap.
+function getPlayStationGamepadMask(activeMask) {
+  var mask = 0;
+  var gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (var i = 0; i < 16; i++) {
+    if (activeMask !== undefined && !(activeMask & (1 << i))) {
+      continue;
+    }
+    var gamepad = gamepads[i];
+    if (!gamepad || !gamepad.connected) {
+      continue;
+    }
+    if (isPlayStationGamepadId(gamepad.id)) {
+      mask |= 1 << i;
+    }
+  }
+  return mask;
+}
+
 String.prototype.toHex = function() {
   var hex = '';
   for (var i = 0; i < this.length; i++) {
@@ -327,6 +364,7 @@ function NvHTTP(address, clientUid, userEnteredAddress = '', macAddress) {
   this.online = false;
   this.numofapps = 0;
   this.currentGame = 0;
+  this.currentGameUuid = '';
   this.appVersion = '';
   this.gfeVersion = '';
   this.serverMajorVersion = 0;
@@ -335,6 +373,13 @@ function NvHTTP(address, clientUid, userEnteredAddress = '', macAddress) {
   this.gputype = '';
   this.supportedDisplayModes = {}; // key: y-resolution:x-resolution, value: array of supported frame rates
   this.autoWolEnabled = false; // Per-host Auto Wake-on-LAN setting
+  this.hardwareMetricsVersion = 0;
+  this.powerActionVersion = 0;
+  this.sleepSupported = false;
+  this.sleepAllowed = false;
+  this.virtualDisplayCapable = false;
+  this.virtualDisplayDriverReady = false;
+  this.virtualDisplayHdrCapable = false;
 
   _self = this;
   console.log('%c[utils.js, NvHTTP]', 'color: gray;', 'NvHTTP Object: \n' + this);
@@ -464,7 +509,12 @@ NvHTTP.prototype = {
       // Poll for the app list every 10 successful server info polls
       // Not including the first one to avoid PCs taking a while to show as online initially
       if (this.paired && this._pollCount++ % 10 === 1) {
-        this.getAppListWithCacheFlush();
+        var polledHost = this;
+        this.getAppListWithCacheFlush().then(function(appList) {
+          if (typeof window !== 'undefined' && typeof window.onHostAppListRefreshed === 'function') {
+            window.onHostAppListRefreshed(polledHost, appList);
+          }
+        }).catch(function() {});
       }
 
       this._consecutivePollFailures = 0;
@@ -650,9 +700,28 @@ NvHTTP.prototype = {
     // as possible, we'll force the current game to zero if the server isn't in a streaming session.
     if (serverStatus.endsWith('_SERVER_BUSY')) {
       this.currentGame = parseInt($root.find('currentgame').text().trim(), 10);
+      this.currentGameUuid = $root.find('currentgameuuid').text().trim();
     } else {
       this.currentGame = 0;
+      this.currentGameUuid = '';
     }
+
+    // Optional Vibepollo / Apollo server capabilities
+    var hwMetricsVer = parseInt($root.find('HardwareMetricsVersion').text().trim(), 10);
+    this.hardwareMetricsVersion = isNaN(hwMetricsVer) ? 0 : hwMetricsVer;
+
+    var powerVer = parseInt($root.find('PowerActionVersion').text().trim(), 10);
+    this.powerActionVersion = isNaN(powerVer) ? 0 : powerVer;
+    this.sleepSupported = $root.find('SleepSupported').text().trim() === '1';
+    this.sleepAllowed = $root.find('SleepAllowed').text().trim() === '1';
+
+    var parseBoolTag = function(tagName) {
+      var val = $root.find(tagName).text().trim().toLowerCase();
+      return val === '1' || val === 'true';
+    };
+    this.virtualDisplayCapable = parseBoolTag('VirtualDisplayCapable');
+    this.virtualDisplayDriverReady = parseBoolTag('VirtualDisplayDriverReady');
+    this.virtualDisplayHdrCapable = parseBoolTag('VirtualDisplayHDRCapable');
 
     return true;
   },
@@ -669,6 +738,23 @@ NvHTTP.prototype = {
         return false;
       });
 
+      return retApp;
+    });
+  },
+
+  getAppByUuid: function(appUuid) {
+    if (!appUuid) {
+      return Promise.resolve(null);
+    }
+    return this.getAppList().then(function(list) {
+      var retApp = null;
+      list.some(function(app) {
+        if (app.uuid && app.uuid === appUuid) {
+          retApp = app;
+          return true;
+        }
+        return false;
+      });
       return retApp;
     });
   },
@@ -707,10 +793,16 @@ NvHTTP.prototype = {
       var appList = [];
 
       for (var i = 0, len = appElements.length; i < len; i++) {
-        appList.push({
+        var uuidNode = appElements[i].getElementsByTagName('UUID')[0];
+        var uuid = uuidNode && uuidNode.textContent ? uuidNode.textContent.trim() : '';
+        var entry = {
           id: parseInt(appElements[i].getElementsByTagName('ID')[0].textContent.trim(), 10),
           title: appElements[i].getElementsByTagName('AppTitle')[0].textContent.trim(),
-        });
+        };
+        if (uuid) {
+          entry.uuid = uuid;
+        }
+        appList.push(entry);
       }
 
       this._memCachedApplist = appList;
@@ -1145,28 +1237,155 @@ NvHTTP.prototype = {
     }
   },
 
-  launchApp: function(appId, mode, sops, rikey, rikeyid, enableHdr, localAudio, surroundAudioInfo, gamepadMask) {
+  _buildExtraLaunchParams: function(gamepadMask, options) {
+    if (!options || typeof options !== 'object') {
+      return '';
+    }
+    var extra = '';
+    if (options.appUuid) {
+      extra += '&appuuid=' + encodeURIComponent(String(options.appUuid));
+    }
+    if (options.psGamepadMask) {
+      var psMask = (parseInt(options.psGamepadMask, 10) || 0) & (parseInt(gamepadMask, 10) || 0) & 0xFFFF;
+      if (psMask > 0) {
+        extra += '&psmap=' + psMask;
+      }
+    }
+    if (options.virtualDisplay === 'on' || options.virtualDisplay === true || options.virtualDisplay === 1) {
+      extra += '&virtualDisplay=1';
+    } else if (options.virtualDisplay === 'off' || options.virtualDisplay === false || options.virtualDisplay === 0) {
+      extra += '&virtualDisplay=0';
+    }
+    var scaleFactor = parseInt(options.scaleFactor, 10);
+    if (!isNaN(scaleFactor) && scaleFactor >= 100 && scaleFactor <= 500 && scaleFactor !== 100) {
+      extra += '&scaleFactor=' + scaleFactor;
+    }
+    if (options.continuousAudio) {
+      extra += '&continuousAudio=1';
+    }
+    if (options.gcPersist) {
+      extra += '&gcpersist=1';
+    }
+    return extra;
+  },
+
+  launchApp: function(appId, mode, sops, rikey, rikeyid, enableHdr, localAudio, surroundAudioInfo, gamepadMask, options) {
     return sendMessage('openUrl', [
       this._baseUrlHttps + '/launch?' + this._buildUidStr() + '&appid=' + appId + '&mode=' + mode +
       '&additionalStates=1&sops=' + sops + '&rikey=' + rikey + '&rikeyid=' + rikeyid + '&hdrMode=' + enableHdr +
       '&localAudioPlayMode=' + localAudio + '&surroundAudioInfo=' + surroundAudioInfo +
-      '&remoteControllersBitmap=' + gamepadMask + '&gcmap=' + gamepadMask, this.ppkstr, false, 10000
+      '&remoteControllersBitmap=' + gamepadMask + '&gcmap=' + gamepadMask +
+      this._buildExtraLaunchParams(gamepadMask, options), this.ppkstr, false, 15000
     ]);
   },
 
-  resumeApp: function(mode, sops, rikey, rikeyid, enableHdr, localAudio, surroundAudioInfo, gamepadMask) {
+  resumeApp: function(mode, sops, rikey, rikeyid, enableHdr, localAudio, surroundAudioInfo, gamepadMask, options) {
     return sendMessage('openUrl', [
       this._baseUrlHttps + '/resume?' + this._buildUidStr() + '&mode=' + mode +
       '&additionalStates=1&sops=' + sops + '&rikey=' + rikey + '&rikeyid=' + rikeyid + '&hdrMode=' + enableHdr +
       '&localAudioPlayMode=' + localAudio + '&surroundAudioInfo=' + surroundAudioInfo +
-      '&remoteControllersBitmap=' + gamepadMask + '&gcmap=' + gamepadMask, this.ppkstr, false, 10000
+      '&remoteControllersBitmap=' + gamepadMask + '&gcmap=' + gamepadMask +
+      this._buildExtraLaunchParams(gamepadMask, options), this.ppkstr, false, 15000
     ]);
+  },
+
+  getAbrCapabilities: function() {
+    return sendMessage('openUrl', [
+      this._baseUrlHttps + '/api/abr/capabilities?' + this._buildUidStr(), this.ppkstr, false, 4000
+    ]).then(function(ret) {
+      var parsed = JSON.parse(String(ret));
+      var features = Array.isArray(parsed && parsed.features) ? parsed.features : [];
+      return {
+        supported: Boolean(parsed && parsed.supported),
+        version: Number(parsed && parsed.version) || 0,
+        features: features,
+        runtimeBitrate: features.indexOf('runtime_bitrate') >= 0
+      };
+    });
+  },
+
+  setBitrate: function(bitrateKbps) {
+    var requested = Math.round(Number(bitrateKbps));
+    if (!isFinite(requested) || requested <= 0) {
+      return Promise.reject(new Error('Invalid bitrate'));
+    }
+    return sendMessage('openUrl', [
+      this._baseUrlHttps + '/bitrate?' + this._buildUidStr() + '&bitrate=' + requested, this.ppkstr, false, 5000
+    ]).then(function(ret) {
+      var $xml = this._parseXML(ret);
+      var $root = $xml.find('root');
+      var statusCode = parseInt($root.attr('status_code'), 10);
+      var statusMessage = $root.attr('status_message') || '';
+      var appliedKbps = parseInt($root.find('bitrate').text().trim(), 10);
+      if (statusCode !== 200) {
+        var err = new Error(statusMessage || ('Bitrate change rejected (' + statusCode + ')'));
+        err.statusCode = statusCode;
+        throw err;
+      }
+      return {
+        statusCode: statusCode,
+        appliedKbps: isNaN(appliedKbps) ? requested : appliedKbps
+      };
+    }.bind(this));
+  },
+
+  getPowerActionCapabilities: function() {
+    return sendMessage('openUrl', [
+      this._baseUrlHttps + '/power-actions/v1?' + this._buildUidStr(), this.ppkstr, false, 5000
+    ]).then(function(ret) {
+      var $xml = this._parseXML(ret);
+      var $root = $xml.find('root');
+      return {
+        statusCode: parseInt($root.attr('status_code'), 10) || 0,
+        statusMessage: $root.attr('status_message') || '',
+        supported: $root.find('SleepSupported').text().trim() === '1',
+        allowed: $root.find('SleepAllowed').text().trim() === '1',
+        available: $root.find('SleepAvailable').text().trim() === '1',
+        token: $root.find('SleepToken').text().trim()
+      };
+    }.bind(this));
+  },
+
+  sleepHost: function() {
+    var self = this;
+    return this.getPowerActionCapabilities().then(function(caps) {
+      if (!caps.supported) {
+        return { ok: false, statusCode: 501, message: caps.statusMessage || 'Native sleep control is unavailable on this host' };
+      }
+      if (!caps.allowed) {
+        return { ok: false, statusCode: 403, message: caps.statusMessage || 'Sleep control is disabled for this paired client' };
+      }
+      if (!caps.available || !caps.token) {
+        return { ok: false, statusCode: 409, message: caps.statusMessage || 'End all applications and sessions before requesting sleep' };
+      }
+      var sleepUrl = self._baseUrlHttps + '/power-actions/v1/sleep?token=' + encodeURIComponent(caps.token);
+      return sendMessage('postUrl', [sleepUrl, self.ppkstr, 5000]).then(function(ret) {
+        var $xml = self._parseXML(ret);
+        var $root = $xml.find('root');
+        var statusCode = parseInt($root.attr('status_code'), 10) || 0;
+        var statusMessage = $root.attr('status_message') || '';
+        var accepted = statusCode === 202 || $root.find('SleepAccepted').text().trim() === '1';
+        return {
+          ok: accepted,
+          statusCode: statusCode,
+          message: statusMessage
+        };
+      });
+    });
+  },
+
+  getHardwareMetrics: function() {
+    return sendMessage('openUrl', [
+      this._baseUrlHttps + '/api/hardware-metrics?' + this._buildUidStr(), this.ppkstr, false, 3000
+    ]).then(function(ret) {
+      return JSON.parse(String(ret));
+    });
   },
 
   quitApp: function() {
     // Refresh server info after quitting because it may silently fail if the session belongs to a different client
     return sendMessage('openUrl', [
-      this._baseUrlHttps + '/cancel?' + this._buildUidStr(), this.ppkstr, false, 10000
+      this._baseUrlHttps + '/cancel?' + this._buildUidStr(), this.ppkstr, false, 15000
     ]).then(() => this.refreshServerInfo());
     // TODO: We should probably bubble this up to our caller.
   },

@@ -188,6 +188,38 @@ void MoonlightInstance::OpenUrl_private(
   m_HttpRequests.Remove(callbackId);
 }
 
+void MoonlightInstance::PostUrl_private(
+    int callbackId, std::string url, std::string ppk,
+    std::shared_ptr<HTTP_REQUEST_CONTEXT> requestContext) {
+  PHTTP_DATA data = http_create_data(HTTP_TEXT_MAX_BYTES);
+  if (data == NULL) {
+    PostPromiseMessage(callbackId, "reject", "Error when creating data buffer.");
+    m_HttpRequests.Remove(callbackId);
+    return;
+  }
+
+  int err = http_post_request(url.c_str(), ppk.empty() ? NULL : ppk.c_str(),
+                              requestContext.get(), data);
+  if (requestContext->timing_valid && ShouldLogHttpTiming(requestContext->timing_total_ms)) {
+    ClLogMessage("HTTP POST %s timing: %s (result %d)\n", HttpUrlPathForLog(url).c_str(),
+                 DescribeHttpTiming(requestContext->timing_namelookup_ms, requestContext->timing_connect_ms,
+                                    requestContext->timing_appconnect_ms, requestContext->timing_starttransfer_ms,
+                                    requestContext->timing_total_ms).c_str(),
+                 err);
+  }
+  if (err) {
+    http_free_data(data);
+    PostPromiseMessage(callbackId, "reject", std::to_string(err));
+    m_HttpRequests.Remove(callbackId);
+    return;
+  }
+
+  std::string response{data->memory, data->size};
+  http_free_data(data);
+  PostPromiseMessage(callbackId, "resolve", response);
+  m_HttpRequests.Remove(callbackId);
+}
+
 bool MoonlightInstance::PostHttpJob(std::string label, std::function<void()> job) {
   const auto queuedAt = std::chrono::steady_clock::now();
   const int queued = m_HttpQueueMetrics.Enqueued();
@@ -237,6 +269,25 @@ void MoonlightInstance::OpenUrl(int callbackId, std::string url,
   }
 }
 
+void MoonlightInstance::PostUrl(int callbackId, std::string url,
+                                std::string ppk, int timeoutMs) {
+  auto requestContext = m_HttpRequests.Create(callbackId, HttpConnectTimeoutMs(timeoutMs), timeoutMs);
+  if (!requestContext) {
+    PostPromiseMessage(callbackId, "reject", "Duplicate HTTP callback ID.");
+    return;
+  }
+
+  if (!PostHttpJob(
+        HttpUrlPathForLog(url),
+        [this, callbackId, url, ppk, requestContext]() {
+          PostUrl_private(callbackId, url, ppk, requestContext);
+        })) {
+    m_HttpRequests.Remove(callbackId);
+    PostPromiseMessage(
+      callbackId, "reject", "Request dispatcher is unavailable.");
+  }
+}
+
 MessageResult makeCert() {
   return g_Instance->MakeCert();
 }
@@ -254,8 +305,17 @@ void openUrl(int callbackId, std::string url, emscripten::val ppk,
   g_Instance->OpenUrl(callbackId, url, ppkstr, binaryResponse, timeoutMs);
 }
 
+void postUrl(int callbackId, std::string url, emscripten::val ppk, int timeoutMs) {
+  std::string ppkstr = "";
+  if (ppk != emscripten::val::null()) {
+    ppkstr = ppk.as<std::string>();
+  }
+  g_Instance->PostUrl(callbackId, url, ppkstr, timeoutMs);
+}
+
 EMSCRIPTEN_BINDINGS(http) {
   emscripten::function("makeCert", &makeCert);
   emscripten::function("httpInit", &httpInit);
   emscripten::function("openUrl", &openUrl);
+  emscripten::function("postUrl", &postUrl);
 }

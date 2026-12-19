@@ -10,8 +10,9 @@
 
   // One step of the volume row is this many steps of the TV (a step of the TV is one press of a volume key)
   var VOLUME_STEP = 5;
+  var BITRATE_STEP_MBPS = 5;
 
-  var ITEMS = ['resume', 'volume', 'stats', 'mouse', 'disconnect', 'quit'];
+  var ITEMS = ['resume', 'volume', 'bitrate', 'stats', 'mouse', 'disconnect', 'quit'];
 
   // The stream menu: what is in it, what each item does, and in which order the platform is told about it. The page draws it
   // and moves through it (the view of the navigation), this is the part that has no page in it.
@@ -36,6 +37,13 @@
 
     function readVolume() {
       return env.volume && typeof env.volume.read === 'function' ? env.volume.read() : null;
+    }
+
+    function readBitrate() {
+      if (env.bitrate && typeof env.bitrate.read === 'function') {
+        return env.bitrate.read();
+      }
+      return { supported: false, bitrateMbps: 0 };
     }
 
     function keepVolume(state) {
@@ -77,11 +85,13 @@
 
     function model() {
       var tv = opened ? volumeState : readVolume();
+      var bitrate = readBitrate() || { supported: false, bitrateMbps: 0 };
       var mouseEnabled = !!env.mouseEnabled();
       return {
         items: [
           {id: 'resume', kind: 'action', enabled: true},
           {id: 'volume', kind: 'level', enabled: true, volume: tv ? tv.volume : 0, muted: tv ? tv.muted : false},
+          {id: 'bitrate', kind: 'level', enabled: !!bitrate.supported, bitrateMbps: Number(bitrate.bitrateMbps) || 0},
           {id: 'stats', kind: 'toggle', enabled: true, on: statsOn()},
           {id: 'mouse', kind: 'toggle', enabled: mouseEnabled, on: mouseEnabled && !!callNative('isMouseEmulationActive')},
           {id: 'disconnect', kind: 'action', enabled: true},
@@ -171,12 +181,22 @@
     }
 
     function adjust(id, delta) {
-      if (!opened || id !== 'volume' || !delta) {
+      if (!opened || !delta) {
         return;
       }
-      // The change is drawn once: here when the TV answers with its new volume, or by the page when it hears of the change
-      keepVolume(env.volume.adjust((delta > 0 ? 1 : -1) * VOLUME_STEP, 'menu'));
-      render();
+      if (id === 'volume') {
+        // The change is drawn once: here when the TV answers with its new volume, or by the page when it hears of the change
+        keepVolume(env.volume.adjust((delta > 0 ? 1 : -1) * VOLUME_STEP, 'menu'));
+        render();
+        return;
+      }
+      if (id === 'bitrate' && env.bitrate && typeof env.bitrate.adjust === 'function') {
+        var current = readBitrate();
+        if (current && current.supported) {
+          env.bitrate.adjust((delta > 0 ? 1 : -1) * BITRATE_STEP_MBPS);
+          render();
+        }
+      }
     }
 
     // The state of the page changed (the statistics were switched, the volume moved): draw what is true now. volume: the new state of
@@ -220,9 +240,12 @@
   function describeStream(values) {
     var height = values.height >= 2160 ? '4K' : values.height + 'p';
     var codec = values.codec === 'H264' ? 'H.264' : values.codec;
+    var codecChip = values.hdr
+      ? codec + ' · HDR'
+      : (values.sdr10Bit && (values.codec === 'HEVC' || values.codec === 'AV1') ? codec + ' · 10-bit' : codec);
     return [
       height + ' · ' + values.fps + ' FPS',
-      values.hdr ? codec + ' · HDR' : codec,
+      codecChip,
       values.bitrateMbps + ' Mbps'
     ];
   }
@@ -230,6 +253,7 @@
   return {
     ITEMS: ITEMS,
     VOLUME_STEP: VOLUME_STEP,
+    BITRATE_STEP_MBPS: BITRATE_STEP_MBPS,
     createMenu: createMenu,
     describeStream: describeStream
   };

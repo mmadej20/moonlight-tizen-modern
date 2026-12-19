@@ -24,12 +24,17 @@ class HttpRequestRegistry {
                                                long total_timeout_ms) {
     auto context = std::make_shared<HTTP_REQUEST_CONTEXT>();
     // A zero transfer deadline is the pairing policy: the host may wait for
-    // user input without sending any bytes. Keep the connection deadline and
-    // cancellation active, but do not let the ordinary low-speed limit end it.
-    const bool waitingForUser = total_timeout_ms == 0;
+    // user input without sending any bytes. User-waited host operations
+    // (total_timeout_ms >= 10000: /launch, /resume, /cancel, /applist,
+    // /appasset) can also wait silently for 2-5 s while the host creates a
+    // virtual display, switches display topology, or starts an app. Keep
+    // total_timeout_ms, connect_timeout_ms and cancellation active, and apply
+    // the 2-second low-speed stall limit only to short polling requests.
+    const bool allowLongServerWait =
+        total_timeout_ms == 0 || total_timeout_ms >= 10000;
     http_request_context_init(context.get(), connect_timeout_ms,
-                              total_timeout_ms, waitingForUser ? 0 : 2,
-                              waitingForUser ? 0 : 1);
+                              total_timeout_ms, allowLongServerWait ? 0 : 2,
+                              allowLongServerWait ? 0 : 1);
 
     std::lock_guard<std::mutex> lock(m_Mutex);
     if (m_Requests.find(callback_id) != m_Requests.end())

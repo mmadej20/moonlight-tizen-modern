@@ -302,6 +302,34 @@
                 </label>
               </div>
             </div>
+            <div class="setting-option">
+              <label data-i18n="PlayStation controller emulation">PlayStation controller emulation</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Report connected DualSense and DualShock controllers as PlayStation gamepads on supported hosts (Vibepollo).">
+                - Report connected DualSense and DualShock controllers as PlayStation gamepads on supported hosts (Vibepollo).
+              </span>
+              <div id="psEmulationMenu">
+                <label id="psEmulationBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="psEmulationSwitch">
+                  <input type="checkbox" id="psEmulationSwitch" class="mdl-switch__input" checked>
+                  <span class="mdl-switch__label" data-i18n="Enable PlayStation controller emulation on supported hosts">
+                    Enable PlayStation controller emulation on supported hosts
+                  </span>
+                </label>
+              </div>
+            </div>
+            <div class="setting-option">
+              <label data-i18n="Persistent virtual gamepad">Persistent virtual gamepad</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Keeps the virtual controller attached on the host across brief disconnects (Vibepollo / Apollo).">
+                - Keeps the virtual controller attached on the host across brief disconnects (Vibepollo / Apollo).
+              </span>
+              <div id="gcPersistMenu">
+                <label id="gcPersistBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="gcPersistSwitch">
+                  <input type="checkbox" id="gcPersistSwitch" class="mdl-switch__input">
+                  <span class="mdl-switch__label" data-i18n="Keep the virtual gamepad attached on the host">
+                    Keep the virtual gamepad attached on the host
+                  </span>
+                </label>
+              </div>
+            </div>
           </div>
           <div id="audioSettings" class="settings-options">
             <div class="setting-option">
@@ -403,6 +431,20 @@
                 </label>
               </div>
             </div>
+            <div id="continuousAudioOption" class="setting-option">
+              <label data-i18n="Continuous audio">Continuous audio</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Keeps the audio stream active during silence to avoid TV audio re-sync delays (Vibepollo / Apollo).">
+                - Keeps the audio stream active during silence to avoid TV audio re-sync delays (Vibepollo / Apollo).
+              </span>
+              <div id="continuousAudioMenu">
+                <label id="continuousAudioBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="continuousAudioSwitch">
+                  <input type="checkbox" id="continuousAudioSwitch" class="mdl-switch__input">
+                  <span class="mdl-switch__label" data-i18n="Keep the host audio stream running during silence">
+                    Keep the host audio stream running during silence
+                  </span>
+                </label>
+              </div>
+            </div>
           </div>
           <div id="videoSettings" class="settings-options">
             <div class="setting-option">
@@ -434,6 +476,20 @@
               </div>
             </div>
             <div class="setting-option">
+              <label data-i18n="10-bit SDR">10-bit SDR</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Uses 10-bit HEVC or AV1 in SDR mode to reduce color banding on 10-bit TVs when supported by the host (Vibepollo).">
+                - Uses 10-bit HEVC or AV1 in SDR mode to reduce color banding on 10-bit TVs when supported by the host (Vibepollo).
+              </span>
+              <div id="sdr10BitMenu">
+                <label id="sdr10BitBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="sdr10BitSwitch">
+                  <input type="checkbox" id="sdr10BitSwitch" class="mdl-switch__input">
+                  <span class="mdl-switch__label" data-i18n="Prefer 10-bit color depth in SDR mode with HEVC or AV1">
+                    Prefer 10-bit color depth in SDR mode with HEVC or AV1
+                  </span>
+                </label>
+              </div>
+            </div>
+            <div class="setting-option">
               <label data-i18n="Color range">Color range</label>
               <span class="mdl-list__item-text-body" data-i18n="- This will cause loss of detail in light and dark areas if your device doesn't properly display full range video content.">
                 - This will cause loss of detail in light and dark areas if your device doesn't properly display full range video content.
@@ -460,6 +516,38 @@
                   </span>
                 </label>
               </div>
+            </div>
+            <div class="setting-option">
+              <label data-i18n="Virtual display">Virtual display</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Choose whether to let the host decide or force virtual display on or off when launching a stream (Vibepollo / Apollo).">
+                - Choose whether to let the host decide or force virtual display on or off when launching a stream (Vibepollo / Apollo).
+              </span>
+              <div id="virtualDisplayMenu">
+                <button type="button" id="selectVirtualDisplay" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-value="auto" data-i18n="Auto (Host default)">Auto (Host default)</button>
+              </div>
+              <ul class="virtualDisplayMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectVirtualDisplay">
+                <li class="mdl-menu__item" data-value="auto" data-i18n="Auto (Host default)">Auto (Host default)</li>
+                <li class="mdl-menu__item" data-value="on" data-i18n="Force on">Force on</li>
+                <li class="mdl-menu__item" data-value="off" data-i18n="Force off">Force off</li>
+              </ul>
+            </div>
+            <div class="setting-option">
+              <label data-i18n="Display scaling">Display scaling</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Request a custom DPI scale factor on the host virtual display for easier reading on a TV (Vibepollo / Apollo).">
+                - Request a custom DPI scale factor on the host virtual display for easier reading on a TV (Vibepollo / Apollo).
+              </span>
+              <div id="scaleFactorMenu">
+                <button type="button" id="selectScaleFactor" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-value="100" data-i18n="Auto (100%)">Auto (100%)</button>
+              </div>
+              <ul class="scaleFactorMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectScaleFactor">
+                <li class="mdl-menu__item" data-value="100" data-i18n="Auto (100%)">Auto (100%)</li>
+                <li class="mdl-menu__item" data-value="125">125%</li>
+                <li class="mdl-menu__item" data-value="150">150%</li>
+                <li class="mdl-menu__item" data-value="175">175%</li>
+                <li class="mdl-menu__item" data-value="200">200%</li>
+                <li class="mdl-menu__item" data-value="250">250%</li>
+                <li class="mdl-menu__item" data-value="300">300%</li>
+              </ul>
             </div>
           </div>
           <div id="advancedSettings" class="settings-options">
@@ -1010,6 +1098,11 @@
           <span class="ui-streammenu__label" data-i18n="Volume">Volume</span>
           <span id="stream-menu-cells" class="ui-streammenu__cells"><span class="ui-streammenu__cell"></span><span class="ui-streammenu__cell"></span><span class="ui-streammenu__cell"></span><span class="ui-streammenu__cell"></span><span class="ui-streammenu__cell"></span><span class="ui-streammenu__cell"></span><span class="ui-streammenu__cell"></span><span class="ui-streammenu__cell"></span><span class="ui-streammenu__cell"></span><span class="ui-streammenu__cell"></span></span>
           <span id="stream-menu-volume" class="ui-streammenu__percent"></span>
+        </button>
+        <button type="button" id="streamMenuBitrate" class="ui-streammenu__item ui-fx">
+          <svg class="ui-streammenu__icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+          <span class="ui-streammenu__label"><span class="ui-streammenu__title" data-i18n="Bitrate">Bitrate</span><span id="stream-menu-bitrate-note" class="ui-streammenu__note"></span></span>
+          <span id="stream-menu-bitrate" class="ui-streammenu__percent"></span>
         </button>
         <button type="button" id="streamMenuStats" class="ui-streammenu__item ui-fx">
           <svg class="ui-streammenu__icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>

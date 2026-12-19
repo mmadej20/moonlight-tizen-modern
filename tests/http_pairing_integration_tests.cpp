@@ -17,7 +17,8 @@ int main(int argc, char** argv) {
   const std::string mode(argv[2]);
   curl_global_init(CURL_GLOBAL_DEFAULT);
   HttpRequestRegistry registry;
-  auto request = registry.Create(1, 3000, mode == "regular" ? 10000 : 0);
+  const long timeoutMs = mode == "regular" ? 5000 : (mode == "launch" ? 10000 : 0);
+  auto request = registry.Create(1, 3000, timeoutMs);
   PHTTP_DATA data = http_create_data(HTTP_TEXT_MAX_BYTES);
   assert(data);
   std::thread canceller;
@@ -31,7 +32,7 @@ int main(int argc, char** argv) {
   const int result = http_request(argv[1], nullptr, request.get(), data);
   const auto elapsed = std::chrono::steady_clock::now() - start;
   if (canceller.joinable()) canceller.join();
-  if (mode == "pair") {
+  if (mode == "pair" || mode == "launch") {
     assert(result == GS_OK);
     assert(std::string(data->memory, data->size) == "paired");
     assert(elapsed >= std::chrono::seconds(4));

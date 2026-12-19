@@ -24,10 +24,17 @@ int main() {
   assert(normal->total_timeout_ms == 5000);
   assert(normal->low_speed_time_seconds == 2);
   assert(normal->low_speed_bytes_per_second == 1);
+  auto launch = registry.Create(45, 8000, 10000);
+  assert(launch->connect_timeout_ms == 8000);
+  assert(launch->total_timeout_ms == 10000);
+  assert(launch->low_speed_time_seconds == 0);
+  assert(launch->low_speed_bytes_per_second == 0);
   assert(registry.Cancel(43));
   assert(!http_request_is_cancelled(normal.get()));
+  assert(!http_request_is_cancelled(launch.get()));
   registry.Remove(43);
   registry.Remove(44);
+  registry.Remove(45);
   assert(registry.Size() == 0);
   return 0;
 }

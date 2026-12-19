@@ -100,7 +100,8 @@ function startLocalServer() {
           : 'image/png';
         res.writeHead(200, {
           'Content-Type': contentType,
-          'Content-Length': binaryData.length
+          'Content-Length': binaryData.length,
+          'Cache-Control': 'no-store, no-cache, must-revalidate'
         });
         res.end(binaryData);
         logAndSend('Successfully served binary image for ' + route + ' | Size: ' + Math.round(binaryData.length / 1024) + ' KB');
@@ -124,7 +125,8 @@ function startLocalServer() {
             var fallbackContentType = 'image/jpeg';
             res.writeHead(200, {
               'Content-Type': fallbackContentType,
-              'Content-Length': fallbackData.length
+              'Content-Length': fallbackData.length,
+              'Cache-Control': 'no-store, no-cache, must-revalidate'
             });
             res.end(fallbackData);
             logAndSend('Successfully served fallback binary image from ' + fallbackPaths[i]);
@@ -214,6 +216,21 @@ function handleDataInRequest() {
         var parsedPreviewData = JSON.parse(previewData);
         logAndSend('Preview data received. Size: ' + previewData.length + ' bytes');
 
+        // Replace previous routes so deleted apps do not linger in the long-lived service
+        routeMap = {};
+
+        // Refresh the TV IP on every update in case DHCP reassigned it while the service stayed alive
+        try {
+          if (typeof webapis !== 'undefined' && webapis.network && typeof webapis.network.getIp === 'function') {
+            var currentIp = webapis.network.getIp();
+            if (currentIp) {
+              tvIp = currentIp;
+            }
+          }
+        } catch(netErr) {
+          logAndSend('Failed to get IP from webapis.network: ' + netErr.message);
+        }
+
         if (parsedPreviewData.sections) {
           parsedPreviewData.sections.forEach(function(section) {
             if (section.tiles) {
@@ -224,23 +241,14 @@ function handleDataInRequest() {
                   routeMap[route] = tile.txtPath;
                   logAndSend('Mapped route ' + route + ' to ' + tile.txtPath);
 
-                  // Fallback to Samsung webapis to get the real IP
-                  if (tvIp === '127.0.0.1') {
-                    try {
-                      if (typeof webapis !== 'undefined' && webapis.network) {
-                        tvIp = webapis.network.getIp();
-                        logAndSend('Obtained TV IP from webapis.network: ' + tvIp);
-                      }
-                    } catch(netErr) {
-                      logAndSend('Failed to get IP from webapis.network: ' + netErr.message);
-                    }
+                  // Rewrite image_url host to the current TV IP (handles both 127.0.0.1 and DHCP IP changes)
+                  if (tvIp) {
+                    tile.image_url = tile.image_url.replace(/^http:\/\/[^/:]+(:8888)/, 'http://' + tvIp + '$1');
                   }
-
-                  // Rewrite image_url to use the real IP address
-                  tile.image_url = tile.image_url.replace('127.0.0.1', tvIp);
                   var logUrl = tile.image_url.length > 60 ? tile.image_url.substring(0, 60) + '...' : tile.image_url;
                   logAndSend('Prepared image_url: ' + logUrl);
-
+                }
+                if (Object.prototype.hasOwnProperty.call(tile, 'txtPath')) {
                   delete tile.txtPath; // Strip unknown field before passing to Samsung API
                 }
               });

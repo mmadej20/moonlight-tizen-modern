@@ -263,6 +263,25 @@ function isPopupMenuActive(id) {
   return !!(container && container.classList.contains('is-visible'));
 }
 
+// Opens a settings dropdown upward when there is not enough room below its row inside the scrollable pane
+function positionSettingsPopupMenu(triggerId) {
+  const trigger = resolveElement(triggerId);
+  const row = trigger && typeof trigger.closest === 'function' ? trigger.closest('.setting-option') : null;
+  const container = row ? row.querySelector('.mdl-menu__container') : null;
+  const menu = container ? container.querySelector('.mdl-menu') : null;
+  const list = row && typeof row.closest === 'function' ? row.closest('.settings-options') : null;
+  if (!container || !menu || !list) return false;
+
+  const rowRect = row.getBoundingClientRect();
+  const listRect = list.getBoundingClientRect();
+  const menuHeight = Math.max(menu.scrollHeight || 0, menu.offsetHeight || 0, 200);
+  const spaceBelow = listRect.bottom - rowRect.bottom;
+  const spaceAbove = rowRect.top - listRect.top;
+  const openUpward = spaceBelow < menuHeight + 16 && spaceAbove > spaceBelow;
+  container.classList.toggle('open-upward', openUpward);
+  return openUpward;
+}
+
 // Close any active visible menu containers
 function closeActiveVisibleMenu() {
   const visibleMenuContainer = document.querySelectorAll('.mdl-menu__container.is-visible');
@@ -836,8 +855,13 @@ const Views = {
   },
   HostMenuDialog: {
     view: new ListView(() => {
-      const actions = ['refreshApps', 'wakeHost', 'deleteHost', 'viewDetails', 'closeHostMenu'];
-      return actions.map(action => action === 'closeHostMenu' ? action : action + '-' + Views.HostMenuDialog.hostname);
+      const actions = ['refreshApps', 'wakeHost', 'sleepHost', 'deleteHost', 'viewDetails', 'closeHostMenu'];
+      return actions
+        .map(action => action === 'closeHostMenu' ? action : action + '-' + Views.HostMenuDialog.hostname)
+        .filter(id => {
+          const element = document.getElementById(id);
+          return !element || (!element.disabled && element.getAttribute('aria-disabled') !== 'true');
+        });
     }),
     up: function() {
       this.view.prevOption();
@@ -859,6 +883,7 @@ const Views = {
       focusElement(this.view.current());
     },
     enter: function() {
+      this.view.reset();
       mark(this.view.current());
       setTimeout(() => focusElement(this.view.current()), 100);
     },
@@ -1310,7 +1335,9 @@ const Views = {
       'rumbleFeedbackBtn',
       'mouseEmulationBtn',
       'flipABfaceButtonsBtn',
-      'flipXYfaceButtonsBtn'
+      'flipXYfaceButtonsBtn',
+      'psEmulationBtn',
+      'gcPersistBtn'
     ]),
     up: function() {
       this.view.prevOption();
@@ -1355,7 +1382,8 @@ const Views = {
       isAudioOutputDisabled() ? null : isWebAudioBackendSelected() ? 'selectAudioJitter' : 'audioSyncBtn',
       'playHostAudioBtn',
       isAudioOutputDisabled() ? null : 'decryptHostAudioBtn',
-      'volumeBarBtn'
+      'volumeBarBtn',
+      'continuousAudioBtn'
     ].filter(Boolean)),
     up: function() {
       this.view.prevOption();
@@ -1494,8 +1522,11 @@ const Views = {
     view: new ListView(() => [
       'selectCodec',
       'hdrModeBtn',
+      'sdr10BitBtn',
       'fullRangeBtn',
-      'gameModeBtn'
+      'gameModeBtn',
+      'selectVirtualDisplay',
+      'selectScaleFactor'
     ].filter((id) => !isSettingRowHidden(id))),
     up: function() {
       this.view.prevOption();
@@ -1553,6 +1584,70 @@ const Views = {
       closePopupMenu('selectCodec');
       closeActiveVisibleMenu();
       focusElement('selectCodec');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
+  SelectVirtualDisplayMenu: {
+    isActive: () => isPopupMenuActive('virtualDisplayMenu'),
+    view: new ListView(() =>
+      document.getElementById('virtualDisplayMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectVirtualDisplay'), 250);
+    },
+    back: function() {
+      closePopupMenu('selectVirtualDisplay');
+      closeActiveVisibleMenu();
+      focusElement('selectVirtualDisplay');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
+  SelectScaleFactorMenu: {
+    isActive: () => isPopupMenuActive('scaleFactorMenu'),
+    view: new ListView(() =>
+      document.getElementById('scaleFactorMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectScaleFactor'), 250);
+    },
+    back: function() {
+      closePopupMenu('scaleFactorMenu');
+      closeActiveVisibleMenu();
+      focusElement('selectScaleFactor');
     },
     press: function() {},
     switch: function() {},
@@ -2112,6 +2207,7 @@ const Views = {
 const streamMenuButtons = {
   resume: 'streamMenuResume',
   volume: 'streamMenuVolume',
+  bitrate: 'streamMenuBitrate',
   stats: 'streamMenuStats',
   mouse: 'streamMenuMouse',
   disconnect: 'streamMenuDisconnect',

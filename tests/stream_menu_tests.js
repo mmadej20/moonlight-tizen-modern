@@ -9,7 +9,7 @@ const volume = require('../wasm/platform/volume.js');
 function createFixture(options) {
   options = options || {};
   const calls = [];
-  const state = { stats: !!options.stats, mouseSetting: options.mouseSetting !== false, mouseActive: false, volume: 40, muted: false };
+  const state = { stats: !!options.stats, mouseSetting: options.mouseSetting !== false, mouseActive: false, volume: 40, muted: false, bitrateSupported: !!options.bitrateSupported, bitrateMbps: options.bitrateMbps || 60 };
   const modulePrototype = {
     setInputCaptured(captured) { calls.push('captured ' + captured); },
     toggleStats() { calls.push('toggleStats'); },
@@ -23,6 +23,10 @@ function createFixture(options) {
     volume: {
       adjust(steps, source) { calls.push('volume ' + steps + ' ' + source); state.volume += steps; return { volume: state.volume, muted: state.muted }; },
       read() { return { volume: state.volume, muted: state.muted }; }
+    },
+    bitrate: {
+      read() { return { supported: state.bitrateSupported, bitrateMbps: state.bitrateMbps }; },
+      adjust(deltaMbps) { calls.push('bitrate ' + deltaMbps); state.bitrateMbps += deltaMbps; }
     },
     enter() { calls.push('enter'); if (options.enterThrows) throw new Error('enter failed'); },
     leave() { calls.push('leave'); if (options.leaveThrows) throw new Error('leave failed'); },
@@ -82,15 +86,17 @@ const ids = (model) => model.items.map((item) => item.id);
 
 // The items, in the order of the board
 {
-  const { menu } = createFixture({ stats: true });
+  const { menu } = createFixture({ stats: true, bitrateSupported: true, bitrateMbps: 80 });
   const model = menu.model();
-  assert.deepStrictEqual(ids(model), ['resume', 'volume', 'stats', 'mouse', 'disconnect', 'quit']);
-  assert.deepStrictEqual(model.items.map((item) => item.kind), ['action', 'level', 'toggle', 'toggle', 'action', 'action']);
+  assert.deepStrictEqual(ids(model), ['resume', 'volume', 'bitrate', 'stats', 'mouse', 'disconnect', 'quit']);
+  assert.deepStrictEqual(model.items.map((item) => item.kind), ['action', 'level', 'level', 'toggle', 'toggle', 'action', 'action']);
   assert.strictEqual(model.items[1].volume, 40);
   assert.strictEqual(model.items[1].muted, false);
-  assert.strictEqual(model.items[2].on, true);
-  assert.strictEqual(model.items[3].on, false);
-  assert.strictEqual(model.items[3].enabled, true);
+  assert.strictEqual(model.items[2].enabled, true);
+  assert.strictEqual(model.items[2].bitrateMbps, 80);
+  assert.strictEqual(model.items[3].on, true);
+  assert.strictEqual(model.items[4].on, false);
+  assert.strictEqual(model.items[4].enabled, true);
   assert(model.items.every((item) => item.enabled !== undefined));
 }
 
@@ -98,7 +104,7 @@ const ids = (model) => model.items.map((item) => item.id);
 {
   const { menu, calls } = createFixture({ mouseSetting: false });
   menu.open();
-  assert.strictEqual(menu.model().items[3].enabled, false);
+  assert.strictEqual(menu.model().items[4].enabled, false);
   calls.length = 0;
   menu.activate('mouse');
   assert.deepStrictEqual(calls, [], 'a disabled item is not activated');
@@ -106,26 +112,26 @@ const ids = (model) => model.items.map((item) => item.id);
 
 // What each item does
 {
-  const { menu, calls, renders, state } = createFixture();
+  const { menu, calls, renders, state } = createFixture({ bitrateSupported: true, bitrateMbps: 50 });
   menu.open();
   calls.length = 0;
   renders.length = 0;
 
   menu.activate('mouse');
   assert.deepStrictEqual(calls, ['toggleMouseEmulation']);
-  assert.strictEqual(renders[renders.length - 1].items[3].on, true, 'the item shows the state at once');
+  assert.strictEqual(renders[renders.length - 1].items[4].on, true, 'the item shows the state at once');
   menu.activate('mouse');
-  assert.strictEqual(renders[renders.length - 1].items[3].on, false);
+  assert.strictEqual(renders[renders.length - 1].items[4].on, false);
 
   calls.length = 0;
   menu.activate('stats');
   assert.deepStrictEqual(calls, ['toggleStats']);
-  assert.strictEqual(renders[renders.length - 1].items[2].on, true, 'the toggle shows the new state before the stream says so');
+  assert.strictEqual(renders[renders.length - 1].items[3].on, true, 'the toggle shows the new state before the stream says so');
   menu.refresh();
-  assert.strictEqual(renders[renders.length - 1].items[2].on, false, 'and the state of the page wins when it arrives');
+  assert.strictEqual(renders[renders.length - 1].items[3].on, false, 'and the state of the page wins when it arrives');
   state.stats = true;
   menu.refresh();
-  assert.strictEqual(renders[renders.length - 1].items[2].on, true);
+  assert.strictEqual(renders[renders.length - 1].items[3].on, true);
 
   calls.length = 0;
   menu.adjust('volume', 1);
@@ -133,9 +139,14 @@ const ids = (model) => model.items.map((item) => item.id);
   assert.deepStrictEqual(calls, ['volume 5 menu', 'volume -5 menu'], 'a step of the volume row is five steps of the TV');
   assert.strictEqual(renders[renders.length - 1].items[1].volume, 40);
   calls.length = 0;
+  menu.adjust('bitrate', 1);
+  menu.adjust('bitrate', -1);
+  assert.deepStrictEqual(calls, ['bitrate 5', 'bitrate -5'], 'a step of the bitrate row is 5 Mbps');
+  assert.strictEqual(renders[renders.length - 1].items[2].bitrateMbps, 50);
+  calls.length = 0;
   menu.adjust('stats', 1);
   menu.adjust('resume', -1);
-  assert.deepStrictEqual(calls, [], 'only the volume row has values to change');
+  assert.deepStrictEqual(calls, [], 'only volume and bitrate rows have values to change');
 
   menu.activate('volume');
   assert.deepStrictEqual(calls, [], 'A on the volume row does nothing');
@@ -184,13 +195,17 @@ const ids = (model) => model.items.map((item) => item.id);
   const { menu, calls } = createFixture({ noModule: true });
   assert.doesNotThrow(() => { menu.open(); menu.activate('stats'); menu.activate('mouse'); menu.close(); });
   assert.deepStrictEqual(calls, ['enter', 'leave']);
-  assert.strictEqual(menu.model().items[3].on, false);
+  assert.strictEqual(menu.model().items[4].on, false);
 }
 
 // The state of the stream in the corner of the screen
 assert.deepStrictEqual(
   support.describeStream({ width: 2560, height: 1440, fps: 60, codec: 'HEVC', hdr: true, bitrateMbps: 60 }),
   ['1440p · 60 FPS', 'HEVC · HDR', '60 Mbps']
+);
+assert.deepStrictEqual(
+  support.describeStream({ width: 3840, height: 2160, fps: 120, codec: 'HEVC', hdr: false, sdr10Bit: true, bitrateMbps: 120 }),
+  ['4K · 120 FPS', 'HEVC · 10-bit', '120 Mbps']
 );
 assert.deepStrictEqual(
   support.describeStream({ width: 1920, height: 1080, fps: 120, codec: 'H264', hdr: false, bitrateMbps: 30.5 }),

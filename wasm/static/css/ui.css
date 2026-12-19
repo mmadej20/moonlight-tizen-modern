@@ -979,12 +979,29 @@ body {
 
 /* The menu of a field opens under its row, at the right edge, where the fields are. MDL sets the place and the size of the
    container itself, so what it sets is replaced here: the width of the container, and the side that it is aligned to */
+.setting-option:has(.mdl-menu__container.is-visible) {
+    z-index: 15;
+}
+
 .setting-option .mdl-menu__container {
     top: calc(100% - 8px) !important;
     right: 28px !important;
     left: auto !important;
     width: 520px !important;
     height: auto !important;
+}
+
+.setting-option .mdl-menu__container.open-upward {
+    top: auto !important;
+    bottom: calc(100% - 8px) !important;
+}
+
+.setting-option .mdl-menu__container.open-upward .mdl-menu,
+.setting-option .mdl-menu__container.open-upward .mdl-menu__outline {
+    top: auto !important;
+    bottom: 0 !important;
+    -webkit-transform-origin: 100% 100%;
+    transform-origin: 100% 100%;
 }
 
 .setting-option .mdl-menu__container:has(.mdl-slider) {

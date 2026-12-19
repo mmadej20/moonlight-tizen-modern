@@ -75,8 +75,9 @@ static int _progress_callback(void *clientp, double dltotal, double dlnow, doubl
   return http_request_is_cancelled(context) ? 1 : 0;
 }
 
-int http_request(const char* url, const char* ppkstr,
-                 PHTTP_REQUEST_CONTEXT context, PHTTP_DATA data) {
+static int http_request_impl(const char* url, const char* ppkstr,
+                             PHTTP_REQUEST_CONTEXT context, PHTTP_DATA data,
+                             int is_post) {
   int ret;
   CURL *curl;
   const char* real_url = url;
@@ -98,7 +99,15 @@ int http_request(const char* url, const char* ppkstr,
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_error);
   curl_easy_setopt(curl, CURLOPT_CAINFO, "/curl/ca-bundle.crt");
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, _write_curl);
-  curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+  if (is_post) {
+    // Vibepollo power-action endpoints require POST with an empty body and return XML error details on 4xx.
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, "");
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, 0L);
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 0L);
+  } else {
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+  }
   curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
   curl_easy_setopt(curl, CURLOPT_PROGRESSFUNCTION, _progress_callback);
   curl_easy_setopt(curl, CURLOPT_PROGRESSDATA, context);
@@ -222,4 +231,14 @@ cleanup:
   if (resolve_list) curl_slist_free_all(resolve_list);
   curl_easy_cleanup(curl);
   return ret;
+}
+
+int http_request(const char* url, const char* ppkstr,
+                 PHTTP_REQUEST_CONTEXT context, PHTTP_DATA data) {
+  return http_request_impl(url, ppkstr, context, data, 0);
+}
+
+int http_post_request(const char* url, const char* ppkstr,
+                      PHTTP_REQUEST_CONTEXT context, PHTTP_DATA data) {
+  return http_request_impl(url, ppkstr, context, data, 1);
 }

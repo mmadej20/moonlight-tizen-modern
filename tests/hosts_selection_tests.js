@@ -129,7 +129,7 @@ assert(!/escapeHTML\(host\.online\)/.test(index));
   // The stream reads the switch, so a switch that is off is a stream without the setting
   assert(/const gameMode = \$\('#gameModeSwitch'\)\.parent\(\)\.hasClass\('is-checked'\) \? 1 : 0;/.test(index));
 
-  assert(/'fullRangeBtn',\s*'gameModeBtn'\s*\]\.filter\(\(id\) => !isSettingRowHidden\(id\)\)\),/.test(navigation));
+  assert(/'fullRangeBtn',\s*'gameModeBtn'(?:,\s*'[^']+')*\s*\]\.filter\(\(id\) => !isSettingRowHidden\(id\)\)\),/.test(navigation));
   const rows = {
     gameModeBtn: { closest: () => ({ classList: { contains: (name) => name === 'hide-container' && rows.hidden } }) },
     hdrModeBtn: { closest: () => ({ classList: { contains: () => false } }) }

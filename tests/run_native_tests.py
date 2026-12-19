@@ -70,12 +70,12 @@ with tempfile.TemporaryDirectory(prefix='moonlight-native-') as output:
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), DelayedHost)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
                 jobs = [pool.submit(subprocess.run, [str(binary), 'http://127.0.0.1:' + str(server.server_port) + '/delay', mode],
-                                    check=True, timeout=15) for mode in ['pair', 'regular', 'cancel']]
+                                    check=True, timeout=15) for mode in ['pair', 'launch', 'regular', 'cancel']]
                 for job in jobs:
                     job.result()
-            print('http_pairing_integration_tests: PASS (delayed PIN, ordinary timeout, cancel and retry)', flush=True)
+            print('http_pairing_integration_tests: PASS (delayed PIN, delayed launch, polling timeout, cancel and retry)', flush=True)
         finally:
             server.shutdown()
             server.server_close()

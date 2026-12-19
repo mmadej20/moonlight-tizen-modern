@@ -524,6 +524,366 @@ function testNewSettingsRestoreWithoutOverwritingStoredValues() {
   assert.deepStrictEqual(freshHarness.stores, [], 'fresh defaults are applied in the UI without overwriting storage');
 }
 
+async function testSmartHubPreviewUpdatesImmediatelyAndAfterStreamStart() {
+  const source = fs.readFileSync('wasm/platform/index.js', 'utf8');
+  const savedSnapshots = [];
+  const launchedPayloads = [];
+  const boxArtDeferred = {};
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    return { promise, resolve };
+  };
+  boxArtDeferred['2'] = deferred();
+  boxArtDeferred['3'] = deferred();
+  const previewJob = deferred();
+
+  const jqElement = () => {
+    const el = {
+      length: 0,
+      text() { return el; },
+      css() { return el; },
+      remove() { return el; },
+      empty() { return el; },
+      show() { return el; },
+      hide() { return el; },
+      children() { return el; },
+      append() { return el; },
+      off() { return el; },
+      on() { return el; },
+    };
+    return el;
+  };
+
+  const context = {
+    Promise,
+    Date,
+    Image: function() { this.classList = { add() {} }; },
+    Navigation: { stop() {}, start() {} },
+    OperationGuard,
+    appsGenerationGate: OperationGuard.createGenerationGate(),
+    hosts: {},
+    removedHostUids: {},
+    _isSmartHubSupported: true,
+    _smartHubLocalMessagePort: null,
+    _smartHubMessagePortListener: null,
+    _previewApps: {
+      'uid-1': {
+        hostname: 'PC',
+        address: '192.168.1.10',
+        apps: [
+          {
+            id: '1',
+            title: 'Removed Game',
+            imageUri: 'http://192.168.1.50:8888/preview-uid-1-1.jpg?v=1',
+            txtPath: '/opt/usr/home/owner/content/Documents/preview-uid-1-1.jpg',
+          },
+          {
+            id: '2',
+            title: 'Kept Game',
+            imageUri: 'http://192.168.1.50:8888/preview-uid-1-2.jpg?v=1',
+            txtPath: '/opt/usr/home/owner/content/Documents/preview-uid-1-2.jpg',
+          },
+        ],
+      },
+    },
+    window: {},
+    console: { log() {}, warn() {}, error() {} },
+    $: jqElement,
+    document: {
+      getElementById(id) {
+        if (id === 'sortAppsListSwitch') return { checked: false };
+        return null;
+      },
+    },
+    localStorage: { getItem() { return null; } },
+    Views: { Apps: { view: { reset() {}, func() { return []; }, index: 0 } } },
+    webapis: { network: { getIp() { return '192.168.1.50'; } } },
+    tizen: {
+      filesystem: { toURI() { return 'file:///opt/usr/home/owner/content/Documents'; } },
+      application: {
+        getCurrentApplication() { return { appInfo: { packageId: 'Moonlight' } }; },
+        launchAppControl(control, serviceId, onSuccess) {
+          launchedPayloads.push(JSON.parse(control.data[0].value[0]));
+          if (onSuccess) onSuccess();
+        },
+      },
+      ApplicationControl: function(op, uri, mime, cat, data) { this.data = data; },
+      ApplicationControlData: function(key, value) { this.key = key; this.value = value; },
+      messageport: {
+        requestLocalMessagePort() {
+          return {
+            addMessagePortListener() { return 1; },
+            removeMessagePortListener() {},
+          };
+        },
+      },
+    },
+    t(s) { return s; },
+    sortTitles(apps) { return apps.slice(); },
+    stopPollingHosts() {},
+    endBackgroundPollingOfHost() {},
+    beginBackgroundPollingOfHost() {},
+    stylizeBoxArts() {},
+    showAppsMode() {},
+    startGame() {},
+    isClickPrevented: false,
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    savePreviewApps() {
+      savedSnapshots.push(JSON.parse(JSON.stringify(context._previewApps)));
+    },
+  };
+
+  const funcs = ['showApps', 'updatePreviewData']
+    .map((name) => extractFunction(source, name)).join('\n');
+  vm.runInNewContext(funcs + '\nthis.showApps = showApps;\nthis.updatePreviewData = updatePreviewData;', context);
+
+  const host = {
+    serverUid: 'uid-1',
+    hostname: 'PC',
+    address: '192.168.1.10',
+    paired: true,
+    currentGame: 0,
+    getAppList() {
+      return Promise.resolve([
+        { id: '2', title: 'Kept Game' },
+        { id: '3', title: 'New Game' },
+      ]);
+    },
+    getPreviewImageFileName(id) { return 'preview-uid-1-' + id + '.jpg'; },
+    getBoxArt(id) {
+      if (id === '3') {
+        context.window.previewPromises.push(previewJob.promise);
+      }
+      return boxArtDeferred[id].promise;
+    },
+    toString() { return 'PC'; },
+  };
+  context.hosts['uid-1'] = host;
+
+  await context.showApps(host);
+
+  assert.strictEqual(savedSnapshots.length, 1, 'showApps persists the refreshed app list immediately');
+  assert.deepStrictEqual(
+    savedSnapshots[0]['uid-1'].apps.map((a) => a.title),
+    ['Kept Game', 'New Game'],
+    'removed apps are dropped immediately',
+  );
+  assert.strictEqual(launchedPayloads.length, 1, 'Smart Hub Preview updates immediately with already-imaged tiles');
+  assert.deepStrictEqual(
+    launchedPayloads[0].sections[0].tiles.map((tile) => tile.title),
+    ['Kept Game'],
+    'tiles missing mandatory image_url are skipped until their box art is ready',
+  );
+
+  // Simulate user clicking a game right away: showStreamMode() cancels appsGenerationGate.
+  context.appsGenerationGate.cancel();
+
+  boxArtDeferred['2'].resolve('data:image/jpeg;base64,AAA');
+  boxArtDeferred['3'].resolve('data:image/jpeg;base64,BBB');
+  previewJob.resolve();
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
+
+  assert.strictEqual(savedSnapshots.length, 2, 'preview persistence still completes after stream start cancels appsGenerationGate');
+  assert.strictEqual(launchedPayloads.length, 2, 'Smart Hub Preview receives newly generated artwork after stream start');
+  assert.deepStrictEqual(
+    launchedPayloads[1].sections[0].tiles.map((tile) => tile.title),
+    ['Kept Game', 'New Game'],
+    'both kept and new games are sent to Smart Hub with image_url',
+  );
+  assert(launchedPayloads[1].sections[0].tiles.every((tile) => Boolean(tile.image_url)), 'every emitted tile has image_url');
+}
+
+async function testSmartHubPreviewClearsEmptyListAndSyncsRefreshes() {
+  const source = fs.readFileSync('wasm/platform/index.js', 'utf8');
+  let saves = 0;
+  let updates = 0;
+  const context = {
+    hosts: {},
+    removedHostUids: {},
+    _isSmartHubSupported: true,
+    _previewApps: {
+      'uid-1': {
+        hostname: 'PC',
+        address: '192.168.1.10',
+        apps: [
+          { id: '1', title: 'Old Game', imageUri: 'http://192.168.1.50:8888/preview-uid-1-1.jpg?v=1', txtPath: '/tmp/1.jpg' },
+          { id: '2', title: 'Kept Game', imageUri: 'http://192.168.1.50:8888/preview-uid-1-2.jpg?v=1', txtPath: '/tmp/2.jpg' },
+        ],
+      },
+    },
+    document: {
+      getElementById(id) {
+        if (id === 'sortAppsListSwitch') return { checked: false };
+        return null;
+      },
+    },
+    sortTitles(apps) { return apps.slice(); },
+    savePreviewApps() { saves += 1; },
+    updatePreviewData() { updates += 1; },
+  };
+  const syncFn = extractFunction(source, 'syncPreviewAppsForHost');
+  vm.runInNewContext(syncFn + '\nthis.syncPreviewAppsForHost = syncPreviewAppsForHost;', context);
+
+  const host = { serverUid: 'uid-1', hostname: 'PC', address: '192.168.1.10' };
+  context.hosts['uid-1'] = host;
+
+  // Unchanged list does not spam Smart Hub
+  context.syncPreviewAppsForHost(host, [
+    { id: '1', title: 'Old Game' },
+    { id: '2', title: 'Kept Game' },
+  ]);
+  assert.strictEqual(saves, 0);
+  assert.strictEqual(updates, 0);
+
+  // Removing an app triggers save + Smart Hub update while preserving kept artwork
+  context.syncPreviewAppsForHost(host, [{ id: '2', title: 'Kept Game' }]);
+  assert.strictEqual(saves, 1);
+  assert.strictEqual(updates, 1);
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(context._previewApps['uid-1'].apps)),
+    [
+      { id: '2', title: 'Kept Game', imageUri: 'http://192.168.1.50:8888/preview-uid-1-2.jpg?v=1', txtPath: '/tmp/2.jpg' },
+    ],
+  );
+
+  // Empty list removes host entry from Smart Hub Preview
+  context.syncPreviewAppsForHost(host, []);
+  assert.strictEqual(saves, 2);
+  assert.strictEqual(updates, 2);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(context._previewApps, 'uid-1'), false);
+}
+
+function testPreviewServiceResetsRoutesRefreshesIpAndDisablesCaching() {
+  let currentIp = '192.168.1.50';
+  let currentPayload = null;
+  let httpHandler = null;
+  const previewSubmissions = [];
+  const files = {
+    '/docs/preview-h-1.jpg': Buffer.from('old-image'),
+    '/docs/preview-h-2.jpg': Buffer.from('new-image'),
+  };
+
+  const currentApplication = {
+    appInfo: { packageId: 'Moonlight' },
+    getRequestedAppControl() {
+      return {
+        appControl: {
+          data: [{ key: 'Preview', value: [JSON.stringify(currentPayload)] }],
+        },
+      };
+    },
+    exit() {},
+  };
+
+  const moduleObject = { exports: {} };
+  const context = {
+    module: moduleObject,
+    exports: moduleObject.exports,
+    console: { log() {}, error() {} },
+    webapis: {
+      network: { getIp: () => currentIp },
+      preview: {
+        setPreviewData(jsonStr, onSuccess) {
+          previewSubmissions.push(JSON.parse(jsonStr));
+          if (onSuccess) onSuccess();
+        },
+      },
+    },
+    tizen: {
+      application: { getCurrentApplication: () => currentApplication },
+      messageport: {
+        requestRemoteMessagePort() { return { sendMessage() {} }; },
+      },
+    },
+    require(name) {
+      if (name === 'http') {
+        return {
+          createServer(handler) {
+            httpHandler = handler;
+            return { on() {}, listen() {} };
+          },
+        };
+      }
+      if (name === 'url') {
+        return {
+          parse(rawUrl) {
+            const path = String(rawUrl).replace(/^https?:\/\/[^/]+/, '').split('?')[0];
+            return { pathname: path };
+          },
+        };
+      }
+      if (name === 'fs') {
+        return {
+          readFileSync(filePath) {
+            if (Object.prototype.hasOwnProperty.call(files, filePath)) {
+              return files[filePath];
+            }
+            throw new Error('ENOENT: ' + filePath);
+          },
+        };
+      }
+      throw new Error('Unexpected module ' + name);
+    },
+  };
+
+  vm.runInNewContext(fs.readFileSync('res/service/service.js', 'utf8'), context);
+
+  // First update with old app and initial IP
+  currentPayload = {
+    sections: [{
+      title: 'PC',
+      tiles: [{
+        title: 'Old App',
+        image_url: 'http://127.0.0.1:8888/preview-h-1.jpg?v=1',
+        txtPath: '/docs/preview-h-1.jpg',
+      }],
+    }],
+  };
+  moduleObject.exports.onRequest();
+
+  // Second update: DHCP changed TV IP and old app was replaced by new app
+  currentIp = '192.168.1.77';
+  currentPayload = {
+    sections: [{
+      title: 'PC',
+      tiles: [{
+        title: 'New App',
+        image_url: 'http://192.168.1.50:8888/preview-h-2.jpg?v=2',
+        txtPath: '/docs/preview-h-2.jpg',
+      }],
+    }],
+  };
+  moduleObject.exports.onRequest();
+
+  assert.strictEqual(previewSubmissions.length, 2);
+  const secondTile = previewSubmissions[1].sections[0].tiles[0];
+  assert.strictEqual(secondTile.image_url, 'http://192.168.1.77:8888/preview-h-2.jpg?v=2',
+    'service rewrites stale cached TV IP to the current TV IP');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(secondTile, 'txtPath'), false,
+    'service strips internal txtPath before calling setPreviewData');
+
+  const requestRoute = (urlPath) => {
+    const response = { status: null, headers: null, body: null };
+    httpHandler({ url: urlPath }, {
+      writeHead(status, headers) { response.status = status; response.headers = headers || {}; },
+      end(body) { response.body = body; },
+    });
+    return response;
+  };
+
+  const oldResp = requestRoute('/preview-h-1.jpg?v=1');
+  assert.strictEqual(oldResp.status, 404, 'removed app route is cleared from routeMap');
+
+  const newResp = requestRoute('/preview-h-2.jpg?v=2');
+  assert.strictEqual(newResp.status, 200);
+  assert.strictEqual(newResp.headers['Cache-Control'], 'no-store, no-cache, must-revalidate');
+  assert.strictEqual(newResp.body.toString(), 'new-image');
+}
+
 async function main() {
   await testStoredLanguageLoadsAndTranslates();
   testPreviewServiceExitsWhenApiIsMissing();
@@ -531,6 +891,9 @@ async function main() {
   testNewSettingsRestoreWithoutOverwritingStoredValues();
   await testPreviewDeepLinkRejectsStaleOwners();
   await testStoppedPollCannotRescheduleAfterRefresh();
+  await testSmartHubPreviewUpdatesImmediatelyAndAfterStreamStart();
+  await testSmartHubPreviewClearsEmptyListAndSyncsRefreshes();
+  testPreviewServiceResetsRoutesRefreshesIpAndDisablesCaching();
   console.log('upstream_ui_integration_tests: PASS');
 }
 

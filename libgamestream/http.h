@@ -29,6 +29,9 @@ extern "C" {
 int http_request(const char* url, const char* ppkstr,
                  PHTTP_REQUEST_CONTEXT context, PHTTP_DATA data);
 
+int http_post_request(const char* url, const char* ppkstr,
+                      PHTTP_REQUEST_CONTEXT context, PHTTP_DATA data);
+
 #ifdef __cplusplus
 }
 #endif

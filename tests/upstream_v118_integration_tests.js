@@ -60,6 +60,7 @@ const PREFIX_COUNT = 18; // host ... flipXYfaceButtons, identical in every start
 const STREAM_TAIL = [
   'audioBackend', 'audioConfig', 'audioSync', 'audioJitterMs', 'playHostAudio', 'decryptHostAudio',
   'videoCodec', 'hdrMode', 'fullRange', 'gameMode', 'disableWarnings', 'performanceStats', 'speculativeRfi',
+  'sdr10Bit',
 ];
 
 function assertStreamTail(label, names) {

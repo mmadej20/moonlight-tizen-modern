@@ -8,7 +8,7 @@ const SyncFunctions = {
   /* host, httpPort, width, height, fps, bitrate, rikey, rikeyid, appversion, gfeversion, rtspurl, serverCodecModeSupport,
   framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons, audioBackend,
   audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange, gameMode,
-  disableWarnings, performanceStats, speculativeRfi */
+  disableWarnings, performanceStats, speculativeRfi, sdr10Bit */
   'startRequest': (...args) => Module.startStream(...args),
   // no parameters
   'stopRequest': (...args) => Module.stopStream(...args),
@@ -21,6 +21,8 @@ const SyncFunctions = {
 const AsyncFunctions = {
   // url, ppk, binaryResponse, timeoutMs
   'openUrl': (...args) => Module.openUrl(...args),
+  // url, ppk, timeoutMs
+  'postUrl': (...args) => Module.postUrl(...args),
   // no parameters
   'STUN': (...args) => Module.stun(...args),
   // serverMajorVersion, address, httpPort, randomNumber
@@ -276,6 +278,9 @@ function handleMessage(msg) {
     VolumeControl.stop();
     LagWatch.stop();
     hideVolumeBar();
+    if (typeof onStreamOverlayReset === 'function') {
+      onStreamOverlayReset();
+    }
     // Remove the on-screen overlays
     $('#connection-warnings, #performance-stats').css('display', 'none');
     // Remove the video stream now
@@ -331,6 +336,9 @@ function handleMessage(msg) {
     if (typeof finishStartTimeline === 'function') {
       finishStartTimeline();
     }
+    if (typeof onStreamConnected === 'function') {
+      onStreamConnected();
+    }
     // Prepare the screen for video stream
     $('#loadingSpinner').css('display', 'none');
     $('body').css('background', 'transparent');
@@ -372,8 +380,12 @@ function handleMessage(msg) {
       $('#performance-stats').css('display', 'none');
     }
     // Hide the performance statistics overlay
-    $('#performance-stats').css('background', 'transparent');
-    $('#performance-stats').text('');
+    if (typeof updateVideoStatsOverlay === 'function') {
+      updateVideoStatsOverlay(null);
+    } else {
+      $('#performance-stats').css('background', 'transparent');
+      $('#performance-stats').text('');
+    }
     StreamMenu.refresh();
   } else if (msg.indexOf('StatMsg: ') === 0) {
     // Toggle the performance stats switch and save the state
@@ -383,8 +395,13 @@ function handleMessage(msg) {
       $('#performance-stats').css('display', 'inline-block');
     }
     // Show the performance statistics overlay
-    $('#performance-stats').css('background', 'rgba(0, 0, 0, 0.5)');
-    $('#performance-stats').text(translateBackendMessage(msg.replace('StatMsg: ', '')));
+    var statsText = translateBackendMessage(msg.replace('StatMsg: ', ''));
+    if (typeof updateVideoStatsOverlay === 'function') {
+      updateVideoStatsOverlay(statsText);
+    } else {
+      $('#performance-stats').css('background', 'rgba(0, 0, 0, 0.5)');
+      $('#performance-stats').text(statsText);
+    }
     StreamMenu.refresh();
   } else if (msg.indexOf('controllerRumble: ') === 0) {
     const eventData = msg.split(' ')[1].split(',');

@@ -2,9 +2,32 @@
 
 All notable changes to Moonlight Tizen Modern are documented in this file. This project is a fork of [brightcraft/moonlight-tizen](https://github.com/brightcraft/moonlight-tizen): its version numbers start again at 1.0.0, and what happened before the fork is kept below under [Upstream changelog](#upstream-changelog).
 
-## Unreleased
+## v1.20.1
+
+### Added
+- Support for Vibepollo / Apollo host features:
+  - **10-bit SDR** toggle in Video Settings: requests HEVC Main10 or AV1 Main10 in SDR mode (keeping Rec. 709 color space) to reduce color banding on 10-bit TVs when supported by the host
+  - **Live bitrate control** in the Stream Menu (`GET /api/abr/capabilities` and `GET /bitrate`): adjust the stream bitrate in 5 Mbps steps without disconnecting when the host supports runtime bitrate changes
+  - **Sleep PC** in the Host Menu (`GET /power-actions/v1` and empty-body `POST /power-actions/v1/sleep`): put a paired host PC to sleep directly from the TV when permitted by the host
+  - **Host hardware metrics** on the performance statistics overlay (`GET /api/hardware-metrics`): displays live host CPU, GPU usage/temperature, encoder load, and VRAM usage alongside TV decoder stats
+  - **PlayStation controller emulation** (`psmap` with `gcmap`): detects connected DualSense and DualShock controllers (excluding Xbox/Nintendo pads) and reports them as PlayStation gamepads on supported hosts
+  - **Virtual display** mode (`Auto`, `Force on`, `Force off`) and **Display scaling** (`100%`–`300%`) in Video Settings (`virtualDisplay` and `scaleFactor` launch parameters), plus capability parsing from `/serverinfo`
+  - **Continuous audio** (`continuousAudio=1`) in Audio Settings and **Persistent virtual gamepad** (`gcpersist=1`) in Input Settings
+  - **Stable application UUIDs** (`UUID`, `appuuid`, `currentgameuuid`): tracks running apps and Smart Hub Preview deep links by stable UUID with fallback to numeric app ID
+  - **Host launch warnings** (`clientWarning` / `clientWarningMessage`): surfaces host warnings from `/launch` and `/resume` responses as TV notifications and diagnostic log entries
+
+### Changed
+- Raised the HTTP timeout for `/launch`, `/resume`, and `/cancel` from 10 s to 15 s to accommodate slower virtual display initialization on the host
 
 ### Fixed
+- First stream launch attempt failed after ~2 s against hosts that initialize a virtual display on `/launch` (such as Vibepollo with Display Helper v2): `libcurl`'s 2-second `CURLOPT_LOW_SPEED_TIME` stall cutoff was active during silent server startup wait, aborting `/launch` before the first response byte while the second attempt succeeded immediately via `/resume`. The 2-second low-speed cutoff now applies only to short polling requests (`< 10 s`), while long host operations wait for their full deadline
+- Samsung Smart Hub Preview kept displaying stale app lists even after apps changed on the host:
+  - Entering a stream cancelled `appsGenerationGate`, skipping IndexedDB persistence and `updatePreviewData()` before box art finished; `showApps()` now persists and pushes list changes immediately and still commits newly generated preview artwork after stream start
+  - Tiles missing the mandatory `image_url` field are skipped so incomplete box art does not cause Samsung Smart Hub to reject the entire update
+  - Host Menu "Refresh apps", background app-list polling, empty app lists, orphaned entries for deleted hosts, and the startup race with `probeSmartHubSupport()` now all synchronize Smart Hub Preview
+  - The background preview service resets `routeMap` on each update, refreshes the TV IP (rewriting stale cached IPs after DHCP changes), and sends `Cache-Control: no-store, no-cache, must-revalidate`
+- Settings dropdown menus on bottom rows (such as Display scaling and Virtual display) were clipped below the scrollable pane: dropdowns now open upward automatically whenever there is insufficient room below the row
+- In the Host Menu dialog, "Sleep PC" could not be focused while the disabled "Wake PC" button remained selectable: `Views.HostMenuDialog` now includes `sleepHost`, filters out disabled buttons, and resets focus when opening
 - Long release notes were cut off in the dialog of an update: the text could not be moved with the remote. The title and the Close button stay in place now, and Up and Down move the notes between them. An edge of the text fades where more of it waits
 - The notes are laid out as the changelog writes them: a heading for every group of changes, and points under points. The marks of Markdown no longer show, and the text is put into the page as text
 

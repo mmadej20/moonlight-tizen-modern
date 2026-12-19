@@ -37,8 +37,9 @@ const menuHtml = html.slice(menuStart, html.indexOf('<video id="wasm_module"'));
 const mainContentEnd = html.indexOf('</main>');
 assert(html.indexOf('<main id="main-content"') >= 0 && mainContentEnd > 0 && mainContentEnd < menuStart, 'the stream menu is not inside #main-content, which the stream hides');
 
-for (const id of ['streamMenuResume', 'streamMenuVolume', 'streamMenuStats', 'streamMenuMouse', 'streamMenuDisconnect', 'streamMenuQuit',
-  'stream-menu-chips', 'stream-menu-sub', 'stream-menu-cells', 'stream-menu-volume', 'stream-menu-stats-text', 'stream-menu-stats-toggle',
+for (const id of ['streamMenuResume', 'streamMenuVolume', 'streamMenuBitrate', 'streamMenuStats', 'streamMenuMouse', 'streamMenuDisconnect', 'streamMenuQuit',
+  'stream-menu-chips', 'stream-menu-sub', 'stream-menu-cells', 'stream-menu-volume', 'stream-menu-bitrate', 'stream-menu-bitrate-note',
+  'stream-menu-stats-text', 'stream-menu-stats-toggle',
   'stream-menu-mouse-text', 'stream-menu-mouse-note', 'stream-menu-mouse-toggle']) {
   assert(menuHtml.includes('id="' + id + '"'), id + ' is in the menu');
 }
@@ -92,7 +93,7 @@ assert(/\.ui-streammenu__toggle\.is-on::after \{\s*transform: translateX\(36px\)
   vm.runInContext(extractBlock(navigation, 'class ListView') + '\n' + extractBlock(navigation, 'const streamMenuButtons = ') + ';\n' +
     extractFunction(navigation, 'streamMenuItemOf') + '\nvar views = { ' + extractBlock(navigation, '  StreamMenu: {') + ' };', context);
   const view = context.views.StreamMenu;
-  assert.deepStrictEqual(Array.from(view.view.func()), ['streamMenuResume', 'streamMenuVolume', 'streamMenuStats', 'streamMenuDisconnect', 'streamMenuQuit'],
+  assert.deepStrictEqual(Array.from(view.view.func()), ['streamMenuResume', 'streamMenuVolume', 'streamMenuBitrate', 'streamMenuStats', 'streamMenuDisconnect', 'streamMenuQuit'],
     'a disabled item is not on the list');
   view.enter();
   assert.strictEqual(view.view.current(), 'streamMenuResume');

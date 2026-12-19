@@ -30,7 +30,7 @@ const httpCpp = read('wasm/http.cpp');
 const header = read('wasm/moonlight_wasm.hpp');
 
 // curl is asked for the times right after the request has run, on success and on failure.
-const request = extractBraced(httpC, 'int http_request(');
+const request = extractBraced(httpC, 'static int http_request_impl(');
 const performAt = request.indexOf('curl_easy_perform(curl)');
 assert(performAt >= 0);
 const afterPerform = request.slice(performAt, request.indexOf('printf("CURL request completed'));

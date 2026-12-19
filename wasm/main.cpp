@@ -349,7 +349,8 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   std::string rikey, std::string rikeyid, std::string appversion, std::string gfeversion, std::string rtspurl, int serverCodecModeSupport,
   bool framePacing, bool optimizeGames, bool rumbleFeedback, bool mouseEmulation, bool flipABfaceButtons, bool flipXYfaceButtons,
   std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
-  std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi) {
+  std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
+  bool sdr10Bit) {
 
   if (!m_ConnectionLifecycle.TryStart()) {
     return MessageResult::Reject(emscripten::val(GS_WRONG_STATE));
@@ -408,6 +409,7 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   PostToJs("Setting the Decrypt host audio to: " + std::to_string(decryptHostAudio));
   PostToJs("Setting the Video codec to: " + videoCodec);
   PostToJs("Setting the Video HDR mode to: " + std::to_string(hdrMode));
+  PostToJs("Setting the 10-bit SDR mode to: " + std::to_string(sdr10Bit));
   PostToJs("Setting the Full color range to: " + std::to_string(fullRange));
   PostToJs("Setting the Game mode to: " + std::to_string(gameMode));
   PostToJs("Setting the Disable connection warnings to: " + std::to_string(disableWarnings));
@@ -475,19 +477,20 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
 
   // Initialize the supported video format with default value
   m_StreamConfig.supportedVideoFormats = 0;
+  const bool use10Bit = hdrMode || sdr10Bit;
   // Handle setting of supported video format values ​​based on the selected codec
   if (videoCodec == "H264") { // H.264
     // Apply the appropriate value for the H.264 codec
     m_StreamConfig.supportedVideoFormats |= VIDEO_FORMAT_H264;
     PostToJs("Selecting the video format to: VIDEO_FORMAT_H264");
   } else if (videoCodec == "HEVC") { // HEVC
-    // Apply the desired HDR or SDR profile ​for the HEVC codec based on the HDR toggle switch state
-    m_StreamConfig.supportedVideoFormats |= hdrMode ? VIDEO_FORMAT_H265_MAIN10 : VIDEO_FORMAT_H265;
-    PostToJs(hdrMode ? "Selecting the video format to: VIDEO_FORMAT_H265_MAIN10" : "Selecting the video format to: VIDEO_FORMAT_H265");
+    // Apply Main10 for HDR or 10-bit SDR, otherwise 8-bit Main
+    m_StreamConfig.supportedVideoFormats |= use10Bit ? VIDEO_FORMAT_H265_MAIN10 : VIDEO_FORMAT_H265;
+    PostToJs(use10Bit ? "Selecting the video format to: VIDEO_FORMAT_H265_MAIN10" : "Selecting the video format to: VIDEO_FORMAT_H265");
   } else if (videoCodec == "AV1") { // AV1
-    // Apply the desired HDR or SDR profile ​for the AV1 codec based on the HDR toggle switch state
-    m_StreamConfig.supportedVideoFormats |= hdrMode ? VIDEO_FORMAT_AV1_MAIN10 : VIDEO_FORMAT_AV1_MAIN8;
-    PostToJs(hdrMode ? "Selecting the video format to: VIDEO_FORMAT_AV1_MAIN10" : "Selecting the video format to: VIDEO_FORMAT_AV1_MAIN8");
+    // Apply Main10 for HDR or 10-bit SDR, otherwise 8-bit Main
+    m_StreamConfig.supportedVideoFormats |= use10Bit ? VIDEO_FORMAT_AV1_MAIN10 : VIDEO_FORMAT_AV1_MAIN8;
+    PostToJs(use10Bit ? "Selecting the video format to: VIDEO_FORMAT_AV1_MAIN10" : "Selecting the video format to: VIDEO_FORMAT_AV1_MAIN8");
   } else { // Unknown
     // Default case for unsupported codec selection
     ClLogMessage("Unsupported video codec '%s' detected! Reverting to the default codec...\n", videoCodec.c_str());
@@ -564,6 +567,7 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   m_PlayHostAudioEnabled = playHostAudio;
   m_DecryptHostAudioEnabled = decryptHostAudio;
   m_HdrModeEnabled = hdrMode;
+  m_Sdr10BitEnabled = sdr10Bit;
   m_FullRangeEnabled = fullRange;
   m_GameModeEnabled = gameMode;
   m_DisableWarningsEnabled = disableWarnings;
@@ -818,12 +822,13 @@ MessageResult startStream(std::string host, int httpPort, std::string width, std
   std::string rikey, std::string rikeyid, std::string appversion, std::string gfeversion, std::string rtspurl, int serverCodecModeSupport,
   bool framePacing, bool optimizeGames, bool rumbleFeedback, bool mouseEmulation, bool flipABfaceButtons, bool flipXYfaceButtons,
   std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
-  std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi) {
+  std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
+  bool sdr10Bit) {
   PostToJs("Starting the streaming session...");
   return g_Instance->StartStream(host, httpPort, width, height, fps, bitrate, rikey, rikeyid, appversion, gfeversion, rtspurl, serverCodecModeSupport,
   framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons, audioBackend, audioConfig,
   audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange, gameMode, disableWarnings, performanceStats,
-  speculativeRfi);
+  speculativeRfi, sdr10Bit);
 }
 
 MessageResult stopStream() {

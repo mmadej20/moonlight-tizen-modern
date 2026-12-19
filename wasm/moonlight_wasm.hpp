@@ -120,7 +120,8 @@ class MoonlightInstance {
     std::string rikey, std::string rikeyid, std::string appversion, std::string gfeversion, std::string rtspurl, int serverCodecModeSupport,
     bool framePacing, bool optimizeGames, bool rumbleFeedback, bool mouseEmulation, bool flipABfaceButtons, bool flipXYfaceButtons,
     std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
-    std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi);
+    std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
+    bool sdr10Bit);
   MessageResult StopStream();
 
   MessageResult CancelRequest(int callbackId);
@@ -198,6 +199,7 @@ class MoonlightInstance {
   MessageResult HttpInit(std::string cert, std::string privateKey, std::string myUniqueId);
   void OpenUrl(int callbackId, std::string url, std::string ppk,
                bool binaryResponse, int timeoutMs);
+  void PostUrl(int callbackId, std::string url, std::string ppk, int timeoutMs);
 
   LoadResult LoadCert(const char* certStr, const char* keyStr);
 
@@ -268,6 +270,9 @@ class MoonlightInstance {
   void OpenUrl_private(
     int callbackId, std::string url, std::string ppk, bool binaryResponse,
     std::shared_ptr<HTTP_REQUEST_CONTEXT> requestContext);
+  void PostUrl_private(
+    int callbackId, std::string url, std::string ppk,
+    std::shared_ptr<HTTP_REQUEST_CONTEXT> requestContext);
   void STUN_private(int callbackId);
   void Pair_private(
     int callbackId, std::string serverMajorVersion, std::string address,
@@ -303,6 +308,7 @@ class MoonlightInstance {
   bool m_PlayHostAudioEnabled;
   bool m_DecryptHostAudioEnabled;
   bool m_HdrModeEnabled;
+  bool m_Sdr10BitEnabled;
   bool m_FullRangeEnabled;
   bool m_GameModeEnabled;
   bool m_DisableWarningsEnabled;
@@ -372,12 +378,14 @@ MessageResult makeCert();
 MessageResult httpInit(std::string cert, std::string privateKey, std::string myUniqueId);
 void openUrl(int callbackId, std::string url, emscripten::val ppk,
              bool binaryResponse, int timeoutMs);
+void postUrl(int callbackId, std::string url, emscripten::val ppk, int timeoutMs);
 
 MessageResult startStream(std::string host, int httpPort, std::string width, std::string height, std::string fps, std::string bitrate,
   std::string rikey, std::string rikeyid, std::string appversion, std::string gfeversion, std::string rtspurl, int serverCodecModeSupport,
   bool framePacing, bool optimizeGames, bool rumbleFeedback, bool mouseEmulation, bool flipABfaceButtons, bool flipXYfaceButtons,
   std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
-  std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi);
+  std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
+  bool sdr10Bit);
 MessageResult stopStream();
 
 MessageResult cancelRequest(int callbackId);
