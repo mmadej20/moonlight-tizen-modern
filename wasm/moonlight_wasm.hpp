@@ -173,6 +173,9 @@ class MoonlightInstance {
 
   void OnHostHdrModeChanged(bool enabled);
 
+  bool IsStreamRunning() const { return m_Running.load() && !m_ConnectionCancelled.load(); }
+  bool RefreshPicture();
+
   void DidChangeFocus(bool got_focus);
   bool InitializeRenderingSurface(int width, int height);
 

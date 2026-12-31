@@ -35,6 +35,15 @@ function remoteControllerHandler(e) {
       Navigation.accept();
       break;
     case tvKey.KEY_RETURN:
+      if (e.repeat) {
+        break;
+      }
+      if (typeof isInGame !== 'undefined' && isInGame === true && typeof isLaunchScreenActive === 'function' && isLaunchScreenActive()) {
+        if (typeof cancelStartingStream === 'function') {
+          cancelStartingStream();
+        }
+        break;
+      }
       // Go back or cancel the operation
       Navigation.back();
       break;

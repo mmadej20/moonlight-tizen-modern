@@ -37,7 +37,12 @@ const menuHtml = html.slice(menuStart, html.indexOf('<video id="wasm_module"'));
 const mainContentEnd = html.indexOf('</main>');
 assert(html.indexOf('<main id="main-content"') >= 0 && mainContentEnd > 0 && mainContentEnd < menuStart, 'the stream menu is not inside #main-content, which the stream hides');
 
-for (const id of ['streamMenuResume', 'streamMenuVolume', 'streamMenuBitrate', 'streamMenuStats', 'streamMenuMouse', 'streamMenuDisconnect', 'streamMenuQuit',
+for (const id of ['streamMenuResume', 'streamMenuVolume', 'streamMenuBitrate', 'streamMenuStats', 'streamMenuMouse',
+  'streamMenuRefresh', 'streamMenuText', 'streamMenuShortcuts', 'streamMenuFKeys',
+  'streamMenuDisconnect', 'streamMenuQuit',
+  'streamMenuTextPanel', 'streamTextInput', 'streamTextStatus', 'streamTextSend', 'streamTextCancel',
+  'streamMenuShortcutsPanel', 'streamMenuKeyAltEnter', 'streamMenuKeyEsc', 'streamMenuKeyAltF4', 'streamMenuKeyWin', 'streamMenuKeyAltTab', 'streamMenuShortcutsBack',
+  'streamMenuFKeysPanel', 'streamMenuFKeysGrid', 'streamMenuKeyF1', 'streamMenuKeyF12', 'streamMenuFKeysBack',
   'stream-menu-chips', 'stream-menu-sub', 'stream-menu-cells', 'stream-menu-volume', 'stream-menu-bitrate', 'stream-menu-bitrate-note',
   'stream-menu-stats-text', 'stream-menu-stats-toggle',
   'stream-menu-mouse-text', 'stream-menu-mouse-note', 'stream-menu-mouse-toggle']) {
@@ -58,6 +63,8 @@ for (const locale of ['en-US', 'pt-BR', 'pl-PL']) {
   const strings = JSON.parse(read('wasm/static/locales/' + locale + '.json'));
   const keys = [...menuHtml.matchAll(/data-i18n="([^"]+)"/g)].map((match) => match[1]);
   for (const key of keys.concat(['On', 'Off', 'Off in settings', 'INFO', 'GREEN', 'F2', 'SELECT (HOLD)',
+    'Press RETURN, RED, or controller B to cancel',
+    'OK: reconnect (now %1$s Mbps)', 'Use LEFT and RIGHT to adjust', 'Text sent to the PC',
     '— Open the stream menu: volume, statistics, mouse emulation, disconnect, and quit the game.'])) {
     assert(key in strings, locale + ' has "' + key + '"');
   }
@@ -67,6 +74,9 @@ assert(/data-i18n="INFO">INFO<\/span> \/ <span class="navGuideRemoteText" data-i
 
 // ------------------------------------------------------------------------------------------------ the look
 assert(/--ui-panel: #0E141E;/.test(uiCss), 'the token of the panel');
+assert(/#wasm_module:focus\s*\{\s*outline: none;/.test(uiCss), 'video focus outline disabled');
+assert(/id="ipAddressTextInput"[^>]*autocorrect="off"[^>]*autocapitalize="off"[^>]*spellcheck="false"/.test(html), 'Add Host input disables autocorrect/autocapitalize/spellcheck');
+assert(/id="loadingSpinnerHint"/.test(html), 'launch spinner shows cancel hint');
 assert(/\.ui-streammenu \{[^}]*position: fixed;[^}]*z-index: 6;[^}]*opacity: 0;[^}]*visibility: hidden;/.test(uiCss), 'the menu is above the volume bar (5) and starts hidden');
 assert(/\.ui-streammenu\.is-open \{[^}]*opacity: 1;[^}]*visibility: visible;/.test(uiCss));
 assert(/\.ui-streammenu__panel \{[^}]*width: 680px;[^}]*background: var\(--ui-panel\);[^}]*transform: translateX\(48px\);[^}]*transition: transform 0\.24s/.test(uiCss), 'an opaque panel that slides with a transform');
@@ -93,13 +103,16 @@ assert(/\.ui-streammenu__toggle\.is-on::after \{\s*transform: translateX\(36px\)
   vm.runInContext(extractBlock(navigation, 'class ListView') + '\n' + extractBlock(navigation, 'const streamMenuButtons = ') + ';\n' +
     extractFunction(navigation, 'streamMenuItemOf') + '\nvar views = { ' + extractBlock(navigation, '  StreamMenu: {') + ' };', context);
   const view = context.views.StreamMenu;
-  assert.deepStrictEqual(Array.from(view.view.func()), ['streamMenuResume', 'streamMenuVolume', 'streamMenuBitrate', 'streamMenuStats', 'streamMenuDisconnect', 'streamMenuQuit'],
-    'a disabled item is not on the list');
+  assert.deepStrictEqual(Array.from(view.view.func()), [
+    'streamMenuResume', 'streamMenuVolume', 'streamMenuBitrate', 'streamMenuStats',
+    'streamMenuRefresh', 'streamMenuText', 'streamMenuShortcuts', 'streamMenuFKeys',
+    'streamMenuDisconnect', 'streamMenuQuit'
+  ], 'a disabled item is not on the list');
   view.enter();
   assert.strictEqual(view.view.current(), 'streamMenuResume');
   view.up();
   assert.strictEqual(view.view.current(), 'streamMenuResume', 'up from the first item stays on it');
-  for (let i = 0; i < 10; i++) view.down();
+  for (let i = 0; i < 15; i++) view.down();
   assert.strictEqual(view.view.current(), 'streamMenuQuit', 'down stops at the last item, which ends the game: the list does not wrap');
   view.up();
   assert.strictEqual(view.view.current(), 'streamMenuDisconnect');
@@ -415,5 +428,185 @@ for (const handler of ['HandleMouseUp', 'HandleKeyUp']) {
   assert(!/MenuGate\(\)/.test(extractBlock(inputCpp, 'EM_BOOL MoonlightInstance::' + handler)), handler + ' still lets go, so that nothing stays pressed on the host');
 }
 assert(/IsCaptured\(\)\) \{\s*return;\s*\}/.test(extractBlock(inputCpp, 'void MoonlightInstance::ReportMouseMovement')), 'pending movement is dropped, not sent late');
+
+// Stage 6: KEY_RETURN repeat ignored and launch screen cancelled cleanly
+{
+  const calls = [];
+  const context = {
+    isGamepadActive: false,
+    isInGame: true,
+    isLaunchScreenActive: () => false,
+    cancelStartingStream: () => calls.push('cancelStartingStream'),
+    tvKey: { KEY_UP: 38, KEY_DOWN: 40, KEY_LEFT: 37, KEY_RIGHT: 39, KEY_ENTER: 13, KEY_REMOTE_ENTER: 29443, KEY_RETURN: 10009,
+      KEY_VOLUME_UP: 447, KEY_VOLUME_DOWN: 448, KEY_VOLUME_MUTE: 449, KEY_CHANNEL_UP: 427, KEY_CHANNEL_DOWN: 428, KEY_RED: 403, KEY_GREEN: 404, KEY_YELLOW: 405, KEY_INFO: 457 },
+    Navigation: new Proxy({}, { get: (_, name) => () => calls.push('Navigation.' + String(name)) }),
+    VolumeControl: { up() {}, down() {}, toggleMute() {} },
+    Module: { stopStream: () => calls.push('stopStream'), toggleStats: () => calls.push('toggleStats') },
+    StreamMenu: { toggle: () => calls.push('toggle') }
+  };
+  vm.createContext(context);
+  vm.runInContext(remote, context);
+  context.remoteControllerHandler({ keyCode: 10009, repeat: true, preventDefault() {} });
+  assert.deepStrictEqual(calls, [], 'auto-repeated RETURN is ignored');
+  context.isLaunchScreenActive = () => true;
+  context.remoteControllerHandler({ keyCode: 10009, repeat: false, preventDefault() {} });
+  assert.deepStrictEqual(calls, ['cancelStartingStream'], 'RETURN on launch screen cancels starting stream');
+  context.isLaunchScreenActive = () => false;
+  context.remoteControllerHandler({ keyCode: 10009, repeat: true, preventDefault() {} });
+  assert.deepStrictEqual(calls, ['cancelStartingStream'], 'held RETURN repeat after cancel does not back out of app list');
+  context.remoteControllerHandler({ keyCode: 10009, repeat: false, preventDefault() {} });
+  assert.deepStrictEqual(calls, ['cancelStartingStream', 'Navigation.back'], 'fresh RETURN press navigates back');
+}
+
+// Stage 6: subpanels, screensaver, reconnect bitrate, quit defaultFocusCancel, and native bindings
+assert(/defaultFocusCancel:\s*true/.test(extractFunction(index, 'quitFromStreamMenu')), 'quit from stream menu defaults focus to Cancel');
+assert(/Views\.QuitAppDialog\.defaultFocusCancel\s*=\s*!!\(hooks && hooks\.defaultFocusCancel\)/.test(extractFunction(index, 'quitAppDialog')));
+assert(/function setTvScreenSaver\(/.test(index) && /setTvScreenSaver\(false\)/.test(messages) && /setTvScreenSaver\(true\)/.test(messages));
+assert(/setTvScreenSaver\(true\)/.test(extractFunction(index, 'showAppsMode')) && /setTvScreenSaver\(true\)/.test(extractFunction(index, 'showHostsMode')));
+assert(/function restartStreamWithSettings\(/.test(index) && /function resumeStreamAfterSettingsChange\(/.test(index));
+assert(/resumeStreamAfterSettingsChange\(errorCode\)/.test(messages));
+assert(/emscripten::function\("sendText", &sendText\)/.test(inputCpp), 'sendText is bound');
+assert(/emscripten::function\("requestIdrFrame", &requestIdrFrame\)/.test(read('wasm/main.cpp')), 'requestIdrFrame is bound');
+assert(/#include "text_input\.hpp"/.test(inputCpp));
+assert(/bool MoonlightInstance::RefreshPicture\(\)/.test(read('wasm/wasmplayer.cpp')));
+
+// Stage 6: StreamShortcuts and StreamFKeys navigation grid math
+{
+  const calls = [];
+  const context = {
+    mark: (id) => calls.push('mark ' + id),
+    unmark: (id) => calls.push('unmark ' + id),
+    closeStreamMenuSubpanel: () => calls.push('closeSub'),
+    runStreamShortcut: (id) => calls.push('shortcut ' + id),
+    scrollStreamMenuItem: () => {}
+  };
+  vm.createContext(context);
+  vm.runInContext(extractBlock(navigation, 'class ListView') + '\nvar views = { ' +
+    extractBlock(navigation, '  StreamFKeys: {') + ' };', context);
+  const fkeys = context.views.StreamFKeys;
+  fkeys.enter();
+  assert.strictEqual(fkeys.view.current(), 'streamMenuKeyF1');
+  fkeys.right();
+  assert.strictEqual(fkeys.view.current(), 'streamMenuKeyF2');
+  fkeys.down();
+  assert.strictEqual(fkeys.view.current(), 'streamMenuKeyF6');
+  fkeys.down();
+  assert.strictEqual(fkeys.view.current(), 'streamMenuKeyF10');
+  fkeys.down();
+  assert.strictEqual(fkeys.view.current(), 'streamMenuFKeysBack');
+  fkeys.up();
+  assert.strictEqual(fkeys.view.current(), 'streamMenuKeyF9');
+  calls.length = 0;
+  fkeys.accept();
+  fkeys.back();
+  assert.deepStrictEqual(calls, ['shortcut streamMenuKeyF9', 'closeSub']);
+}
+
+// Stage 6 review fixes: full-file syntax check on all modified JS files
+for (const file of [
+  'wasm/platform/index.js',
+  'wasm/platform/stream_menu.js',
+  'wasm/platform/navigation.js',
+  'wasm/platform/remote_controller.js',
+  'wasm/platform/messages.js'
+]) {
+  assert.doesNotThrow(() => new vm.Script(read(file), { filename: file }), file + ' parses cleanly');
+}
+assert(/\.ui-streammenu__list\[hidden\]\s*\{\s*display:\s*none;/.test(uiCss), 'hidden Stream Menu lists stay hidden');
+assert(/id="streamTextInput"[^>]*autocomplete="off"/.test(html), 'streamTextInput disables autocomplete');
+assert(/\.ui-loading-hint\s*\{[^}]*top:\s*104px;/.test(uiCss), 'loading hint clears two-line spinner messages');
+
+// Stage 6 review fix: StreamText vertical nav jumps from Send/Cancel to input and stops editing on leave
+{
+  const calls = [];
+  const context = {
+    mark: (id) => calls.push('mark ' + id),
+    unmark: (id) => calls.push('unmark ' + id),
+    focusElement: (id) => calls.push('focus ' + id),
+    stopStreamTextEditing: () => calls.push('stopEdit'),
+    startStreamTextEditing: () => calls.push('startEdit'),
+    sendStreamText: () => calls.push('send'),
+    closeStreamMenuSubpanel: () => calls.push('closeSub')
+  };
+  vm.createContext(context);
+  vm.runInContext(extractBlock(navigation, 'class ListView') + '\nvar views = { ' +
+    extractBlock(navigation, '  StreamText: {') + ' };', context);
+  const textView = context.views.StreamText;
+  textView.enter();
+  assert.strictEqual(textView.view.current(), 'streamTextInput');
+  textView.down();
+  assert.strictEqual(textView.view.current(), 'streamTextSend');
+  textView.down();
+  assert.strictEqual(textView.view.current(), 'streamTextSend', 'down on Send stays on action row');
+  textView.right();
+  assert.strictEqual(textView.view.current(), 'streamTextCancel');
+  textView.up();
+  assert.strictEqual(textView.view.current(), 'streamTextInput', 'up from Cancel jumps straight to input');
+  calls.length = 0;
+  textView.leave();
+  assert(calls.includes('stopEdit'), 'leaving StreamText stops editing');
+}
+
+// Stage 6 review fix: leaveStreamMenu resets Views.QuitAppDialog.defaultFocusCancel
+{
+  const page = createPage();
+  page.context.Views.QuitAppDialog = { defaultFocusCancel: true };
+  page.menu.open();
+  page.element('quitAppDialog').open = true;
+  page.context.isDialogOpen = true;
+  page.menu.close();
+  assert.strictEqual(page.context.Views.QuitAppDialog.defaultFocusCancel, false, 'force-closing quit dialog clears defaultFocusCancel');
+}
+
+// Stage 6 review fix: setTvScreenSaver retries after async failure
+{
+  const requests = [];
+  const context = {
+    tvScreenSaverEnabled: null,
+    tvScreenSaverRequestId: 0,
+    webapis: {
+      appcommon: {
+        AppCommonScreenSaverState: { SCREEN_SAVER_ON: 1, SCREEN_SAVER_OFF: 0 },
+        setScreenSaver: (state, onOk, onErr) => requests.push({ state, onOk, onErr })
+      }
+    },
+    logDiagnostic: () => {},
+    console: { warn: () => {} }
+  };
+  vm.createContext(context);
+  vm.runInContext(extractFunction(index, 'setTvScreenSaver'), context);
+  context.setTvScreenSaver(false);
+  assert.strictEqual(requests.length, 1);
+  requests[0].onErr({ name: 'Err', message: 'busy' });
+  assert.strictEqual(context.tvScreenSaverEnabled, null, 'failure clears cached state so retry works');
+  context.setTvScreenSaver(false);
+  assert.strictEqual(requests.length, 2, 'retry issues a second call');
+  requests[1].onOk();
+  assert.strictEqual(context.tvScreenSaverEnabled, false, 'success records confirmed state');
+  context.setTvScreenSaver(false);
+  assert.strictEqual(requests.length, 2, 'confirmed identical state is skipped');
+}
+
+// Stage 6 review fix: restartStreamWithSettings checks Module.stopStream before side effects
+{
+  let sliderCalls = 0;
+  let closeCalls = 0;
+  const context = {
+    isInGame: true,
+    streamLaunchHost: { hostname: 'pc' },
+    streamLaunchAppId: 1,
+    pendingStreamRestart: null,
+    Module: {},
+    applyBitrateSliderValue: () => { sliderCalls++; },
+    logDiagnostic: () => {},
+    StreamMenu: { close: () => { closeCalls++; } }
+  };
+  vm.createContext(context);
+  vm.runInContext(extractFunction(index, 'restartStreamWithSettings'), context);
+  assert.strictEqual(context.restartStreamWithSettings({ bitrateMbps: 40 }), false);
+  assert.strictEqual(sliderCalls, 0, 'slider/storage untouched when stopStream missing');
+  assert.strictEqual(closeCalls, 0, 'menu stays open when stopStream missing');
+  assert.strictEqual(context.pendingStreamRestart, null);
+}
 
 console.log('stream_menu_screen_tests: PASS');

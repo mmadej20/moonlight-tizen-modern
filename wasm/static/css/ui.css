@@ -1793,6 +1793,21 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     z-index: 1;
 }
 
+#wasm_module:focus {
+    outline: none;
+}
+
+.ui-loading-hint {
+    position: absolute;
+    top: 104px;
+    left: 50%;
+    width: 100vw;
+    transform: translateX(-50%);
+    text-align: center;
+    font: 500 22px/1.3 var(--ui-font);
+    color: var(--ui-mute);
+}
+
 /* The moon above the bar: the spinner is a positioned box, so the moon is placed by it */
 #wasmSpinnerLogo {
     position: absolute;
@@ -2004,7 +2019,7 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     display: flex;
     flex-direction: column;
     width: 680px;
-    padding: 64px 48px 56px;
+    padding: 44px 42px 36px;
     box-sizing: border-box;
     border-left: 2px solid var(--ui-line);
     background: var(--ui-panel);
@@ -2020,46 +2035,60 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     display: flex;
     align-items: center;
     gap: 14px;
-    font: 700 48px/1 var(--ui-font-display);
+    font: 700 44px/1 var(--ui-font-display);
     letter-spacing: -0.01em;
+    flex: none;
 }
 
 .ui-streammenu__sub {
-    margin: 12px 0 0 50px;
-    font: 500 24px/1.2 var(--ui-font);
+    margin: 10px 0 0 50px;
+    font: 500 22px/1.2 var(--ui-font);
     color: var(--ui-mute);
+    flex: none;
 }
 
 .ui-streammenu__list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-top: 36px;
+    gap: 6px;
+    margin-top: 24px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 6px;
 }
 
 .ui-streammenu__list--end {
-    margin-top: auto;
-    padding-top: 24px;
+    flex: none;
+    margin-top: 16px;
+    padding-top: 16px;
     border-top: 2px solid var(--ui-line);
+    overflow-y: visible;
+    padding-right: 0;
+}
+
+.ui-streammenu__list[hidden] {
+    display: none;
 }
 
 .ui-streammenu__item {
-    --ui-r: 22px;
+    --ui-r: 20px;
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: 18px;
     width: 100%;
-    min-height: 84px;
+    min-height: 64px;
     margin: 0;
-    padding: 12px 24px;
+    padding: 8px 20px;
     box-sizing: border-box;
     border-radius: var(--ui-r);
     border: 2px solid transparent;
     background: transparent;
     color: var(--ui-text);
-    font: 600 28px/1.15 var(--ui-font);
+    font: 600 26px/1.15 var(--ui-font);
     text-align: left;
     cursor: pointer;
+    flex: none;
 }
 
 .ui-streammenu__item:hover, .ui-streammenu__item:focus, .ui-streammenu__item.hovered {
@@ -2157,6 +2186,100 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 .ui-streammenu__toggle.is-on::after {
     transform: translateX(36px);
     background: var(--ui-ink);
+}
+
+.ui-streammenu__subpanel {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    margin-top: 24px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.ui-streammenu__subpanel[hidden] {
+    display: none;
+}
+
+.ui-streammenu__subhead {
+    font: 700 30px/1.15 var(--ui-font-display);
+    color: var(--ui-text);
+}
+
+.ui-streammenu__input {
+    width: 100%;
+    min-height: 64px;
+    padding: 12px 18px;
+    box-sizing: border-box;
+    border-radius: 16px;
+    border: 2px solid var(--ui-line);
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    font: 500 24px/1.2 var(--ui-font);
+}
+
+.ui-streammenu__input:focus, .ui-streammenu__input.hovered {
+    border-color: var(--ui-moon);
+    background: var(--ui-surface-raised);
+    outline: none;
+}
+
+.ui-streammenu__status {
+    min-height: 28px;
+    font: 500 22px/1.3 var(--ui-font);
+    color: var(--ui-bad);
+}
+
+.ui-streammenu__status:empty {
+    display: none;
+}
+
+.ui-streammenu__actions {
+    display: flex;
+    gap: 12px;
+    margin-top: 8px;
+}
+
+.ui-streammenu__actions .ui-streammenu__item {
+    flex: 1;
+    justify-content: center;
+    text-align: center;
+    border-color: var(--ui-line);
+    background: var(--ui-surface);
+}
+
+.ui-streammenu__actions .ui-streammenu__item:hover,
+.ui-streammenu__actions .ui-streammenu__item:focus,
+.ui-streammenu__actions .ui-streammenu__item.hovered {
+    border-color: var(--ui-moon);
+    background: var(--ui-surface-raised);
+}
+
+.ui-streammenu__keygrid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+}
+
+.ui-streammenu__keybtn {
+    --ui-r: 16px;
+    min-height: 64px;
+    padding: 10px 8px;
+    border-radius: var(--ui-r);
+    border: 2px solid var(--ui-line);
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    font: 700 24px/1 var(--ui-font);
+    cursor: pointer;
+}
+
+.ui-streammenu__keybtn:hover,
+.ui-streammenu__keybtn:focus,
+.ui-streammenu__keybtn.hovered {
+    border-color: var(--ui-moon);
+    background: var(--ui-surface-raised);
+    outline: none;
 }
 
 /* Stage 5: Button mapping, stick calibration, and input test overlays */

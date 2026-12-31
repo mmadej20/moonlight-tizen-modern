@@ -1,4 +1,5 @@
 #include "moonlight_wasm.hpp"
+#include "text_input.hpp"
 
 #include <Limelight.h>
 
@@ -290,6 +291,14 @@ void sendKeyboardEvent(uint32_t keyCode, uint16_t action, char modifiers) {
   LiSendKeyboardEvent(KEY_PREFIX << 8 | keyCode, action, modifiers);
 }
 
+int sendText(std::string text) {
+  if (!g_Instance || !g_Instance->IsStreamRunning()) {
+    return kTextInputNotStreaming;
+  }
+  return SendTextInput(text, LiSendUtf8TextEvent);
+}
+
 EMSCRIPTEN_BINDINGS(input) {
   emscripten::function("sendKeyboardEvent", &sendKeyboardEvent);
+  emscripten::function("sendText", &sendText);
 }

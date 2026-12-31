@@ -314,6 +314,12 @@ function handleMessage(msg) {
     VolumeControl.stop();
     LagWatch.stop();
     hideVolumeBar();
+    if (typeof stopLaunchScreenGamepadCancel === 'function') {
+      stopLaunchScreenGamepadCancel();
+    }
+    if (typeof setTvScreenSaver === 'function') {
+      setTvScreenSaver(true);
+    }
     if (typeof onStreamOverlayReset === 'function') {
       onStreamOverlayReset();
     }
@@ -332,6 +338,15 @@ function handleMessage(msg) {
     streamCodecFallback = '';
     if (typeof onStreamTerminatedBeforeLeave === 'function') {
       onStreamTerminatedBeforeLeave(errorCode);
+    }
+    if (typeof nativeStreamStartSent !== 'undefined') {
+      nativeStreamStartSent = false;
+    }
+    if (typeof resumeStreamAfterSettingsChange === 'function' && resumeStreamAfterSettingsChange(errorCode) === true) {
+      if (typeof resetAudioSchedulerForRetry === 'function') {
+        resetAudioSchedulerForRetry();
+      }
+      return;
     }
     var retryKind = errorCode === -100 ? 'noVideo' : (errorCode === -300 ? 'heldStart' : '');
     if (retryKind && !wasStreamStoppedInBackground && typeof retryStreamStart === 'function' && retryStreamStart(retryKind) === true) {
@@ -402,6 +417,12 @@ function handleMessage(msg) {
     // Write where the time of this start went
     if (typeof finishStartTimeline === 'function') {
       finishStartTimeline();
+    }
+    if (typeof stopLaunchScreenGamepadCancel === 'function') {
+      stopLaunchScreenGamepadCancel();
+    }
+    if (typeof setTvScreenSaver === 'function') {
+      setTvScreenSaver(false);
     }
     if (typeof onStreamConnected === 'function') {
       onStreamConnected();

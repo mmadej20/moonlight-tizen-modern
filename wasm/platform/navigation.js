@@ -2037,9 +2037,11 @@ const Views = {
     view: new ListView(() => StreamMenu.model().items.filter((item) => item.enabled).map((item) => streamMenuButtons[item.id])),
     up: function() {
       this.view.prev();
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
     },
     down: function() {
       this.view.next();
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
     },
     left: function() {
       StreamMenu.adjust(streamMenuItemOf(this.view.current()), -1);
@@ -2057,6 +2059,176 @@ const Views = {
     switch: function() {},
     enter: function() {
       mark(this.view.current());
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
+  StreamText: {
+    view: new ListView(() => ['streamTextInput', 'streamTextSend', 'streamTextCancel']),
+    up: function() {
+      if (this.view.index === 1 || this.view.index === 2) {
+        unmark(this.view.current());
+        this.view.index = 0;
+        mark(this.view.current());
+        if (typeof focusElement === 'function') {
+          focusElement(this.view.current());
+        }
+      }
+    },
+    down: function() {
+      if (this.view.index === 0) {
+        if (typeof stopStreamTextEditing === 'function') {
+          stopStreamTextEditing();
+        }
+        unmark(this.view.current());
+        this.view.index = 1;
+        mark(this.view.current());
+      }
+    },
+    left: function() {
+      if (this.view.index === 2) {
+        unmark(this.view.current());
+        this.view.index = 1;
+        mark(this.view.current());
+      }
+    },
+    right: function() {
+      if (this.view.index === 1) {
+        unmark(this.view.current());
+        this.view.index = 2;
+        mark(this.view.current());
+      }
+    },
+    accept: function() {
+      var id = this.view.current();
+      if (id === 'streamTextInput' && typeof startStreamTextEditing === 'function') {
+        startStreamTextEditing();
+      } else if (id === 'streamTextSend' && typeof sendStreamText === 'function') {
+        sendStreamText();
+      } else if (id === 'streamTextCancel' && typeof closeStreamMenuSubpanel === 'function') {
+        closeStreamMenuSubpanel();
+      }
+    },
+    back: function() {
+      if (typeof closeStreamMenuSubpanel === 'function') {
+        closeStreamMenuSubpanel();
+      }
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      if (typeof stopStreamTextEditing === 'function') {
+        stopStreamTextEditing();
+      }
+      unmark(this.view.current());
+    },
+  },
+  StreamShortcuts: {
+    view: new ListView(() => [
+      'streamMenuKeyAltEnter',
+      'streamMenuKeyEsc',
+      'streamMenuKeyAltF4',
+      'streamMenuKeyWin',
+      'streamMenuKeyAltTab',
+      'streamMenuShortcutsBack'
+    ]),
+    up: function() {
+      this.view.prev();
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    down: function() {
+      this.view.next();
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      var id = this.view.current();
+      if (id === 'streamMenuShortcutsBack') {
+        if (typeof closeStreamMenuSubpanel === 'function') closeStreamMenuSubpanel();
+      } else if (typeof runStreamShortcut === 'function') {
+        runStreamShortcut(id);
+      }
+    },
+    back: function() {
+      if (typeof closeStreamMenuSubpanel === 'function') closeStreamMenuSubpanel();
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
+  StreamFKeys: {
+    view: new ListView(() => [
+      'streamMenuKeyF1', 'streamMenuKeyF2', 'streamMenuKeyF3', 'streamMenuKeyF4',
+      'streamMenuKeyF5', 'streamMenuKeyF6', 'streamMenuKeyF7', 'streamMenuKeyF8',
+      'streamMenuKeyF9', 'streamMenuKeyF10', 'streamMenuKeyF11', 'streamMenuKeyF12',
+      'streamMenuFKeysBack'
+    ]),
+    up: function() {
+      if (this.view.index === 12) {
+        unmark(this.view.current());
+        this.view.index = 8;
+        mark(this.view.current());
+      } else if (this.view.index >= 4) {
+        unmark(this.view.current());
+        this.view.index -= 4;
+        mark(this.view.current());
+      }
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    down: function() {
+      if (this.view.index < 8) {
+        unmark(this.view.current());
+        this.view.index += 4;
+        mark(this.view.current());
+      } else if (this.view.index < 12) {
+        unmark(this.view.current());
+        this.view.index = 12;
+        mark(this.view.current());
+      }
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    left: function() {
+      if (this.view.index > 0 && this.view.index < 12 && (this.view.index % 4) !== 0) {
+        unmark(this.view.current());
+        this.view.index -= 1;
+        mark(this.view.current());
+      }
+    },
+    right: function() {
+      if (this.view.index < 11 && ((this.view.index + 1) % 4) !== 0) {
+        unmark(this.view.current());
+        this.view.index += 1;
+        mark(this.view.current());
+      }
+    },
+    accept: function() {
+      var id = this.view.current();
+      if (id === 'streamMenuFKeysBack') {
+        if (typeof closeStreamMenuSubpanel === 'function') closeStreamMenuSubpanel();
+      } else if (typeof runStreamShortcut === 'function') {
+        runStreamShortcut(id);
+      }
+    },
+    back: function() {
+      if (typeof closeStreamMenuSubpanel === 'function') closeStreamMenuSubpanel();
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
     },
     leave: function() {
       unmark(this.view.current());
@@ -2162,6 +2334,7 @@ const Views = {
       focusElement(this.view.current());
     },
     enter: function() {
+      this.view.index = Views.QuitAppDialog.defaultFocusCancel ? 1 : 0;
       mark(this.view.current());
       setTimeout(() => focusElement(this.view.current()), 100);
     },
@@ -2295,6 +2468,10 @@ const streamMenuButtons = {
   bitrate: 'streamMenuBitrate',
   stats: 'streamMenuStats',
   mouse: 'streamMenuMouse',
+  refresh: 'streamMenuRefresh',
+  text: 'streamMenuText',
+  shortcuts: 'streamMenuShortcuts',
+  fkeys: 'streamMenuFKeys',
   disconnect: 'streamMenuDisconnect',
   quit: 'streamMenuQuit',
 };

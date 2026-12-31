@@ -427,6 +427,15 @@ void MoonlightInstance::DidChangeFocus(bool got_focus) {
   }
 }
 
+// 'Refresh picture' in the Stream Menu: ask the host for a keyframe while the stream runs.
+bool MoonlightInstance::RefreshPicture() {
+  if (!IsStreamRunning()) {
+    return false;
+  }
+  LiRequestIdrFrame();
+  return true;
+}
+
 bool MoonlightInstance::InitializeRenderingSurface(int width, int height) {
   return true;
 }

@@ -933,6 +933,10 @@ void toggleStats() {
   g_Instance->TogglePerformanceStats();
 }
 
+bool requestIdrFrame() {
+  return g_Instance != nullptr && g_Instance->RefreshPicture();
+}
+
 void stun(int callbackId) {
   g_Instance->STUN(callbackId);
 }
@@ -1000,6 +1004,7 @@ EMSCRIPTEN_BINDINGS(handle_message) {
   emscripten::function("stopStream", &stopStream);
   emscripten::function("cancelRequest", &cancelRequest);
   emscripten::function("toggleStats", &toggleStats);
+  emscripten::function("requestIdrFrame", &requestIdrFrame);
   emscripten::function("drainDiagnosticLogs", &DrainDiagnosticLogs);
   emscripten::function("setDiagnosticLogEnabled", &SetDiagnosticLogEnabled);
   emscripten::function("stun", &stun);
