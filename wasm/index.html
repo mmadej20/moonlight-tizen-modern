@@ -363,6 +363,19 @@
                 <li class="mdl-menu__item" data-value="71Surround" data-i18n="7.1 Surround Sound">7.1 Surround Sound</li>
               </ul>
             </div>
+            <div id="surroundQualityOption" class="setting-option">
+              <label data-i18n="Surround audio quality">Surround audio quality</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Efficient uses 10 ms normal quality (256 kbps for 5.1, 450 kbps for 7.1) to reduce CPU load on the TV. High uses 5 ms high quality (1536 / 2048 kbps).">
+                - Efficient uses 10 ms normal quality (256 kbps for 5.1, 450 kbps for 7.1) to reduce CPU load on the TV. High uses 5 ms high quality (1536 / 2048 kbps).
+              </span>
+              <div id="surroundQualityMenu">
+                <button type="button" id="selectSurroundQuality" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-value="Efficient" data-i18n="Efficient">Efficient</button>
+              </div>
+              <ul class="surroundQualityMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectSurroundQuality">
+                <li class="mdl-menu__item" data-value="Efficient" data-i18n="Efficient">Efficient</li>
+                <li class="mdl-menu__item" data-value="High" data-i18n="High">High</li>
+              </ul>
+            </div>
             <div id="audioSyncOption" class="setting-option">
               <label data-i18n="Audio synchronization">Audio synchronization</label>
               <span class="mdl-list__item-text-body" data-i18n="- This can help reduce delays by keeping audio in sync for a consistent sound while streaming.">
@@ -386,9 +399,26 @@
                 <button type="button" id="selectAudioJitter" class="mdl-button mdl-js-button mdl-js-ripple-effect">100 ms</button>
               </div>
               <div class="audioJitterMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectAudioJitter">
-                <span id="jitterLowestValue">50</span>
-                <input type="range" id="jitterSlider" class="mdl-slider mdl-js-slider" min="50" max="500" step="25" value="100">
+                <span id="jitterLowestValue">25</span>
+                <input type="range" id="jitterSlider" class="mdl-slider mdl-js-slider" min="25" max="500" step="25" value="100">
                 <span id="jitterHighestValue">500</span>
+              </div>
+            </div>
+            <div id="audioClockSyncOption" class="setting-option">
+              <label>
+                <span data-i18n="Audio clock sync">Audio clock sync</span>
+                <span class="badge badge-experimental" data-i18n="Experimental">Experimental</span>
+              </label>
+              <span class="mdl-list__item-text-body" data-i18n="- Plays the sound up to 0.05 % faster or slower, which is inaudible, so that the audio delay stays at the jitter buffer instead of growing until sound is skipped.">
+                - Plays the sound up to 0.05 % faster or slower, which is inaudible, so that the audio delay stays at the jitter buffer instead of growing until sound is skipped.
+              </span>
+              <div id="audioClockSyncMenu">
+                <label id="audioClockSyncBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="audioClockSyncSwitch">
+                  <input type="checkbox" id="audioClockSyncSwitch" class="mdl-switch__input">
+                  <span class="mdl-switch__label" data-i18n="Keep Web Audio delay anchored to the jitter buffer">
+                    Keep Web Audio delay anchored to the jitter buffer
+                  </span>
+                </label>
               </div>
             </div>
             <div class="setting-option">

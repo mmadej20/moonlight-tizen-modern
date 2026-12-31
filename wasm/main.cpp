@@ -1,4 +1,5 @@
 #include "moonlight_wasm.hpp"
+#include "audio_capabilities.hpp"
 #include "diagnostic_log.hpp"
 #include "player_errors.hpp"
 #include "rfi_capabilities.hpp"
@@ -312,18 +313,22 @@ void* MoonlightInstance::ConnectionThreadFunc(void* context) {
     PostToJs(std::string("Using the server codec mode support of the host: ") + hostModes);
   }
 
-  // Initialize the audio renderer capabilities with the value shared by both audio backends
-  MoonlightInstance::s_ArCallbacks.capabilities = CAPABILITY_DIRECT_SUBMIT;
-  // Handle setting of the audio renderer capabilities based on the selected audio backend
-  if (me->m_AudioBackend == AudioBackend::WebAudio) { // Web Audio
-    // The Web Audio backend reads the samples per frame from the Opus configuration, so it can
-    // render the longer frames that the RTSP negotiation may choose on low bitrate streams
-    MoonlightInstance::s_ArCallbacks.capabilities |= CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION;
-    PostToJs("Selecting the audio renderer capabilities to: CAPABILITY_DIRECT_SUBMIT | CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION");
-  } else { // EMSS, or disabled audio output
-    // The EMSS backend expects the fixed 5 ms frames that are negotiated without that capability,
-    // and the frame duration doesn't matter when the audio output is disabled
-    PostToJs("Selecting the audio renderer capabilities to: CAPABILITY_DIRECT_SUBMIT");
+  // Declare audio renderer capabilities via shared C-compatible helper
+  const int audioCaps = GetAudioRendererCapabilities(
+    me->m_AudioBackend == AudioBackend::WebAudio,
+    me->m_EfficientSurround,
+    me->m_AudioConfig
+  );
+  MoonlightInstance::s_ArCallbacks.capabilities = audioCaps;
+  {
+    std::string capsText = "CAPABILITY_DIRECT_SUBMIT";
+    if (audioCaps & CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION) {
+      capsText += " | CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION";
+    }
+    if (audioCaps & CAPABILITY_SLOW_OPUS_DECODER) {
+      capsText += " | CAPABILITY_SLOW_OPUS_DECODER";
+    }
+    PostToJs("Selecting the audio renderer capabilities to: " + capsText);
   }
 
   err = LiStartConnection(&serverInfo, &me->m_StreamConfig, &MoonlightInstance::s_ClCallbacks,
@@ -373,14 +378,6 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
   bool sdr10Bit) {
 
-  // Take the per-start options supplied right before StartStream() and reset to defaults
-  const bool videoQos = m_NextVideoQos;
-  const bool audioQos = m_NextAudioQos;
-  const bool hdrMetadata = m_NextHdrMetadata;
-  m_NextVideoQos = true;
-  m_NextAudioQos = true;
-  m_NextHdrMetadata = false;
-
   if (!m_ConnectionLifecycle.TryStart()) {
     return MessageResult::Reject(emscripten::val(GS_WRONG_STATE));
   }
@@ -398,6 +395,17 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
     m_ConnectionLifecycle.AbortStart();
     return MessageResult::Reject(emscripten::val(stopThreadJoinResult));
   }
+
+  // Take the per-start options only once this call owns the lifecycle slot so rejected calls cannot race
+  const bool videoQos = m_NextVideoQos;
+  const bool audioQos = m_NextAudioQos;
+  const bool hdrMetadata = m_NextHdrMetadata;
+  const bool efficientSurround = m_NextEfficientSurround;
+  m_NextVideoQos = true;
+  m_NextAudioQos = true;
+  m_NextHdrMetadata = false;
+  m_NextEfficientSurround = true;
+  m_EfficientSurround = efficientSurround;
 
   m_ConnectionCancelled.store(false);
   m_VideoSourceFailed.store(false);
@@ -869,15 +877,16 @@ MessageResult startStream(std::string host, int httpPort, std::string width, std
   speculativeRfi, sdr10Bit);
 }
 
-void MoonlightInstance::SetNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata) {
+void MoonlightInstance::SetNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata, bool efficientSurround) {
   m_NextVideoQos = videoQos;
   m_NextAudioQos = audioQos;
   m_NextHdrMetadata = hdrMetadata;
+  m_NextEfficientSurround = efficientSurround;
 }
 
-void setNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata) {
+void setNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata, bool efficientSurround) {
   if (g_Instance) {
-    g_Instance->SetNextStreamOptions(videoQos, audioQos, hdrMetadata);
+    g_Instance->SetNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround);
   }
 }
 

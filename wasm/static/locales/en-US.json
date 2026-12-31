@@ -486,5 +486,20 @@
   "The host PC can't encode the selected codec, so the stream uses HEVC instead.": "The host PC can't encode the selected codec, so the stream uses HEVC instead.",
   "The host PC can't encode the selected codec, so the stream uses H.264 instead, which Samsung TVs generally decode only up to 1080p.": "The host PC can't encode the selected codec, so the stream uses H.264 instead, which Samsung TVs generally decode only up to 1080p.",
   "The host PC can't encode 10-bit video with this codec, so the stream runs without HDR.": "The host PC can't encode 10-bit video with this codec, so the stream runs without HDR.",
-  "The host PC can't encode 10-bit video with this codec, so the stream uses 8-bit SDR instead.": "The host PC can't encode 10-bit video with this codec, so the stream uses 8-bit SDR instead."
+  "The host PC can't encode 10-bit video with this codec, so the stream uses 8-bit SDR instead.": "The host PC can't encode 10-bit video with this codec, so the stream uses 8-bit SDR instead.",
+  "Surround audio quality": "Surround audio quality",
+  "- Efficient uses 10 ms normal quality (256 kbps for 5.1, 450 kbps for 7.1) to reduce CPU load on the TV. High uses 5 ms high quality (1536 / 2048 kbps).": "- Efficient uses 10 ms normal quality (256 kbps for 5.1, 450 kbps for 7.1) to reduce CPU load on the TV. High uses 5 ms high quality (1536 / 2048 kbps).",
+  "Efficient": "Efficient",
+  "High": "High",
+  "Audio clock sync": "Audio clock sync",
+  "- Plays the sound up to 0.05 % faster or slower, which is inaudible, so that the audio delay stays at the jitter buffer instead of growing until sound is skipped.": "- Plays the sound up to 0.05 % faster or slower, which is inaudible, so that the audio delay stays at the jitter buffer instead of growing until sound is skipped.",
+  "Keep Web Audio delay anchored to the jitter buffer": "Keep Web Audio delay anchored to the jitter buffer",
+  "Audio (Web Audio): %1$s": "Audio (Web Audio): %1$s",
+  "raise to %1$s ms or enable Audio clock sync": "raise to %1$s ms or enable Audio clock sync",
+  "raise to %1$s ms": "raise to %1$s ms",
+  "needs Audio clock sync": "needs Audio clock sync",
+  "measuring": "measuring",
+  "Audio buffer: %1$s ms, lead avg %2$s ms, min %3$s ms, browser latency %4$s ms": "Audio buffer: %1$s ms, lead avg %2$s ms, min %3$s ms, browser latency %4$s ms",
+  "Audio session: underruns %1$s, skipped %2$s, lost %3$s, buffer correction %4$s, suggested buffer %5$s": "Audio session: underruns %1$s, skipped %2$s, lost %3$s, buffer correction %4$s, suggested buffer %5$s",
+  "off": "off"
 }

@@ -1377,9 +1377,11 @@ const Views = {
     view: new ListView(() => [
       'selectAudioBackend',
       isAudioOutputDisabled() ? null : 'selectAudio',
+      isAudioOutputDisabled() || !isSurroundAudioSelected() ? null : 'selectSurroundQuality',
       // At most one of these settings is shown at a time, as each one belongs to a single backend,
       // and neither is shown when the audio output is disabled
       isAudioOutputDisabled() ? null : isWebAudioBackendSelected() ? 'selectAudioJitter' : 'audioSyncBtn',
+      isAudioOutputDisabled() || !isWebAudioBackendSelected() ? null : 'audioClockSyncBtn',
       'playHostAudioBtn',
       isAudioOutputDisabled() ? null : 'decryptHostAudioBtn',
       'volumeBarBtn',
@@ -1474,6 +1476,38 @@ const Views = {
       closePopupMenu('selectAudio');
       closeActiveVisibleMenu();
       focusElement('selectAudio');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
+  SelectSurroundQualityMenu: {
+    isActive: () => isPopupMenuActive('surroundQualityMenu'),
+    view: new ListView(() =>
+      document.getElementById('surroundQualityMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectSurroundQuality'), 250);
+    },
+    back: function() {
+      closePopupMenu('selectSurroundQuality');
+      closeActiveVisibleMenu();
+      focusElement('selectSurroundQuality');
     },
     press: function() {},
     switch: function() {},

@@ -117,7 +117,7 @@ class MoonlightInstance {
     std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
     std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
     bool sdr10Bit);
-  void SetNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata);
+  void SetNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata, bool efficientSurround);
   MessageResult StopStream();
 
   MessageResult CancelRequest(int callbackId);
@@ -320,6 +320,8 @@ class MoonlightInstance {
   bool m_NextVideoQos = true;
   bool m_NextAudioQos = true;
   bool m_NextHdrMetadata = false;
+  bool m_NextEfficientSurround = true;
+  bool m_EfficientSurround = true;
   ConnectionLifecycle m_ConnectionLifecycle;
   std::atomic<bool> m_ConnectionCancelled{false};
   std::atomic<bool> m_VideoSourceFailed{false};
@@ -394,7 +396,7 @@ MessageResult startStream(std::string host, int httpPort, std::string width, std
   std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
   std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
   bool sdr10Bit);
-void setNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata);
+void setNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata, bool efficientSurround);
 MessageResult stopStream();
 
 MessageResult cancelRequest(int callbackId);

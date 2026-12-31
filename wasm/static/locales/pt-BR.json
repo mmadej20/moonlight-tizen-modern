@@ -486,5 +486,20 @@
   "The host PC can't encode the selected codec, so the stream uses HEVC instead.": "O PC host não consegue codificar o codec selecionado, portanto a transmissão usa HEVC.",
   "The host PC can't encode the selected codec, so the stream uses H.264 instead, which Samsung TVs generally decode only up to 1080p.": "O PC host não consegue codificar o codec selecionado, portanto a transmissão usa H.264, que as TVs Samsung geralmente decodificam apenas até 1080p.",
   "The host PC can't encode 10-bit video with this codec, so the stream runs without HDR.": "O PC host não consegue codificar vídeo de 10 bits com este codec, portanto a transmissão funciona sem HDR.",
-  "The host PC can't encode 10-bit video with this codec, so the stream uses 8-bit SDR instead.": "O PC host não consegue codificar vídeo de 10 bits com este codec, portanto a transmissão usa SDR de 8 bits."
+  "The host PC can't encode 10-bit video with this codec, so the stream uses 8-bit SDR instead.": "O PC host não consegue codificar vídeo de 10 bits com este codec, portanto a transmissão usa SDR de 8 bits.",
+  "Surround audio quality": "Qualidade do áudio surround",
+  "- Efficient uses 10 ms normal quality (256 kbps for 5.1, 450 kbps for 7.1) to reduce CPU load on the TV. High uses 5 ms high quality (1536 / 2048 kbps).": "- Eficiente usa qualidade normal de 10 ms (256 kbps para 5.1, 450 kbps para 7.1) para reduzir a carga da CPU na TV. Alta usa alta qualidade de 5 ms (1536 / 2048 kbps).",
+  "Efficient": "Eficiente",
+  "High": "Alta",
+  "Audio clock sync": "Sincronização de clock de áudio",
+  "- Plays the sound up to 0.05 % faster or slower, which is inaudible, so that the audio delay stays at the jitter buffer instead of growing until sound is skipped.": "- Reproduz o som até 0,05% mais rápido ou mais devagar, de forma inaudível, para manter o atraso no buffer de jitter em vez de crescer até descartar áudio.",
+  "Keep Web Audio delay anchored to the jitter buffer": "Manter o atraso do Web Audio fixo no buffer de jitter",
+  "Audio (Web Audio): %1$s": "Áudio (Web Audio): %1$s",
+  "raise to %1$s ms or enable Audio clock sync": "aumente para %1$s ms ou ative a sincronização de clock de áudio",
+  "raise to %1$s ms": "aumente para %1$s ms",
+  "needs Audio clock sync": "requer sincronização de clock de áudio",
+  "measuring": "medindo",
+  "Audio buffer: %1$s ms, lead avg %2$s ms, min %3$s ms, browser latency %4$s ms": "Buffer de áudio: %1$s ms, avanço méd. %2$s ms, mín. %3$s ms, latência do navegador %4$s ms",
+  "Audio session: underruns %1$s, skipped %2$s, lost %3$s, buffer correction %4$s, suggested buffer %5$s": "Sessão de áudio: underruns %1$s, ignorados %2$s, perdidos %3$s, correção do buffer %4$s, buffer sugerido %5$s",
+  "off": "desativado"
 }

@@ -185,6 +185,14 @@
       }
     }
 
+    const selectSurroundQuality = document.getElementById('selectSurroundQuality');
+    if (selectSurroundQuality) {
+      const selectedItem = document.querySelector(`.surroundQualityMenu li[data-value="${selectSurroundQuality.dataset.value}"]`);
+      if (selectedItem) {
+        selectSurroundQuality.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
+      }
+    }
+
     const selectCodec = document.getElementById('selectCodec');
     if (selectCodec) {
       const selectedItem = document.querySelector(`.videoCodecMenu li[data-value="${selectCodec.dataset.value}"]`);

@@ -21,13 +21,43 @@
 //   different rate is resampled by the browser on its own, without any state carried over from
 //   the frame before it, which is heard as a continuous buzz on the boundary of every frame.
 //   The scheduler therefore resamples the stream itself whenever the audio context could not
-//   be opened at the sample rate of the stream.
+//   be opened at the sample rate of the stream or while Audio clock sync steers the clock.
 
 // Interval between two lines of scheduler statistics, in milliseconds
 var AUD_STATS_INTERVAL_MS = 5000;
 
 // Jitter buffer target used when the WASM module has not published one yet, in milliseconds
 var AUD_DEFAULT_TARGET_MS = 100;
+
+// Largest correction of the resampling ratio (±500 ppm = ±0.05%), inaudible in pitch
+var AUD_SYNC_MAX_CORRECTION = 500e-6;
+
+// Correction per second of lead error: a 5 ms error reaches the limit
+var AUD_SYNC_GAIN = 0.1;
+
+// Lead error hysteresis band (start at 2 ms, stop at 0.5 ms), in seconds
+var AUD_SYNC_START_SECONDS = 0.002;
+var AUD_SYNC_STOP_SECONDS = 0.0005;
+
+// Smoothing of the lead per frame (about 1 s at 5 ms frames)
+var AUD_SYNC_SMOOTHING = 0.005;
+
+// Smoothing of the average schedule lead for overlay jitter measurement
+var AUD_JITTER_SMOOTHING = 0.005;
+
+// Minimum session length before suggesting a smaller jitter buffer (10 minutes)
+var AUD_SUGGESTION_MIN_MS = 10 * 60 * 1000;
+
+// Shortest gap without audio packets that counts as a host silence pause, in ms
+var AUD_HOST_PAUSE_MIN_MS = 250;
+
+// ITU-R BS.775 normalized downmix weights for 5.1 / 7.1 -> stereo (FL, FR, FC, LFE, BL, BR, SL, SR)
+// Divided by the worst-case positive channel sum per ear so correlated full-scale audio never clips.
+var AUD_DOWNMIX_CENTER = 0.70710678;
+var AUD_DOWNMIX_SURROUND = 0.70710678;
+var AUD_DOWNMIX_LFE = 0.25;
+var AUD_DOWNMIX_SCALE_51 = 1.0 / (1.0 + AUD_DOWNMIX_CENTER + AUD_DOWNMIX_SURROUND + AUD_DOWNMIX_LFE);
+var AUD_DOWNMIX_SCALE_71 = 1.0 / (1.0 + AUD_DOWNMIX_CENTER + 2.0 * AUD_DOWNMIX_SURROUND + AUD_DOWNMIX_LFE);
 
 // Audio context rendering the stream, or null while the EMSS backend is selected
 var _audContext = null;
@@ -38,6 +68,7 @@ var _audNextTime = 0.0;
 // Whether frames are currently being accepted, so that frames decoded just before the stream
 // ended are dropped instead of being played over the user interface
 var _audRunning = false;
+
 // Native callbacks carry the scheduler generation captured at stream start.
 var _audGeneration = 0;
 
@@ -45,19 +76,80 @@ var _audGeneration = 0;
 var _audStreamRate = 0;
 
 // Number of samples of the stream consumed for every sample handed to the audio hardware. This
-// is 1 while the audio context runs at the sample rate of the stream, which is the usual case.
+// is 1 while the audio context runs at the sample rate of the stream without clock sync active.
 var _audRatio = 1.0;
+
+// Base ratio of stream sample rate to audio context sample rate
+var _audBaseRatio = 1.0;
 
 // Position of the next output sample within the current frame, in samples of the stream. It is
 // carried over from one frame to the next so that resampling never restarts mid stream.
 var _audPhase = 0.0;
 
-// Last sample of the previous frame of each channel, which the first output sample of the next
-// frame interpolates from, or null while no frame has been resampled yet
+// Last three samples of the previous frame of each output channel, used by Catmull-Rom interpolation
 var _audTail = null;
+
+// Reusable planar stereo scratch buffer for 5.1/7.1 -> stereo downmix
+var _audDownmixBuf = null;
+
+// Audio clock sync state (steers resampling ratio within ±500 ppm)
+var _audClockSync = false;
+var _audLeadFiltered = 0.0;
+var _audCorrection = 0.0;
+
+// Catch-up state after a resync to trim the backlog that piled up during a stall
+var _audCatchUp = false;
+var _audLastWallMs = 0.0;
+var _audResyncTime = 0.0;
 
 // Counters of the current statistics interval, described in _audLogStatistics()
 var _audStats = null;
+
+// Totals of the whole session and jitter measurement for the performance overlay
+var _audSession = null;
+
+function _audNowMs() {
+  if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+function _audResetSession() {
+  _audSession = {
+    since: Date.now(),
+    underruns: 0,
+    droppedFull: 0,
+    droppedEmpty: 0,
+    droppedCatchUp: 0,
+    decoderGaps: 0,
+    notRunning: 0,
+    leadAverage: 0.0,
+    maxDeficitMs: 0.0,
+    windowLeadMin: Infinity,
+    windowLeadSum: 0.0,
+    windowLeadCount: 0,
+  };
+}
+
+function _audRecordSessionLead(rawLead) {
+  var session = _audSession;
+  if (!session) {
+    return;
+  }
+  var leadMs = rawLead * 1000.0;
+  if (leadMs < session.windowLeadMin) {
+    session.windowLeadMin = leadMs;
+  }
+  session.windowLeadSum += leadMs;
+  session.windowLeadCount++;
+  if (session.leadAverage > 0) {
+    var deficitMs = (session.leadAverage - rawLead) * 1000.0;
+    if (deficitMs > session.maxDeficitMs) {
+      session.maxDeficitMs = deficitMs;
+    }
+  }
+}
 
 // Reset the counters of the statistics interval
 function _audResetStatistics() {
@@ -67,6 +159,7 @@ function _audResetStatistics() {
     scheduled: 0,
     droppedFull: 0,
     droppedEmpty: 0,
+    droppedCatchUp: 0,
     notRunning: 0,
     resyncs: 0,
     underruns: 0,
@@ -104,22 +197,6 @@ function _audRecordHeadroom(headroomSeconds) {
 }
 
 // Log one line of scheduler statistics once the interval elapsed, or immediately when forced.
-// The line carries everything needed to tell the failure modes of the scheduler apart:
-//
-//   rate      sample rate of the stream and of the audio context, which must be equal for the
-//             browser not to resample every frame on its own
-//   latency   the latency the audio context reports, which is the delay the frames are played
-//             with on top of the jitter buffer
-//   frames    frames received, scheduled, dropped because the jitter buffer was full, dropped
-//             because resampling produced no samples, and received while the context was not
-//             running
-//   resync    times the schedule was primed to the jitter buffer again, of which underruns are
-//             the ones that happened after playback had already started, so each one of them
-//             is a hole in the output
-//   gaps      frames the WASM module decoded that never reached the scheduler, which means the
-//             main thread was not serviced long enough for the slot pool to wrap around
-//   headroom  distance between the start of a frame and the audio hardware clock, which is how
-//             much of the jitter buffer was left when the frame was scheduled
 function _audLogStatistics(force) {
   var stats = _audStats;
   if (!force && Date.now() - stats.since < AUD_STATS_INTERVAL_MS) {
@@ -141,10 +218,12 @@ function _audLogStatistics(force) {
     ' scheduled=' + stats.scheduled +
     ' dropped=' + stats.droppedFull +
     ' empty=' + stats.droppedEmpty +
+    ' trimmed=' + stats.droppedCatchUp +
     ' idle=' + stats.notRunning +
     ' | resync=' + stats.resyncs +
     ' underrun=' + stats.underruns +
     ' gaps=' + stats.decoderGaps +
+    ' | sync=' + (_audClockSync ? (_audCorrection * 1e6).toFixed(0) + ' ppm' : 'off') +
     ' | headroom min=' + format(stats.headroomMin) +
     ' avg=' + format(average) +
     ' max=' + format(stats.headroomMax) + ' ms' +
@@ -176,24 +255,40 @@ function startAudioScheduler() {
     _audContext = new AudioContextConstructor({ sampleRate: 48000, latencyHint: 'interactive' });
   } catch (error) {
     console.warn('%c[audio.js, startAudioScheduler]', 'color: teal;', 'Falling back to the default audio context options: ' + error);
-    _audContext = new AudioContextConstructor();
+    try {
+      _audContext = new AudioContextConstructor();
+    } catch (fallbackError) {
+      console.error('%c[audio.js, startAudioScheduler]', 'color: teal;', 'Error: Failed to create AudioContext: ' + fallbackError);
+      _audContext = null;
+      _audRunning = false;
+      return;
+    }
   }
 
   _audNextTime = 0.0;
   _audRunning = true;
   _audStreamRate = 0;
   _audRatio = 1.0;
+  _audBaseRatio = 1.0;
   _audPhase = 0.0;
   _audTail = null;
+  _audClockSync = !!window._mlAudioClockSync;
+  _audLeadFiltered = 0.0;
+  _audCorrection = 0.0;
+  _audCatchUp = false;
+  _audLastWallMs = 0.0;
+  _audResyncTime = 0.0;
+  window._mlAudioFrameErrors = 0;
   _audResetStatistics();
+  _audResetSession();
 
   // Report the state of the audio path, which the TV may reopen at a different sample rate or
   // suspend altogether when a picture mode such as Game Mode reroutes its audio output
   _audContext.onstatechange = function() {
+    if (!_audContext) {
+      return;
+    }
     console.log('%c[audio.js, startAudioScheduler]', 'color: teal;', 'The audio context changed its state to ' + _audContext.state + '.');
-
-    // Prime the schedule again once the context comes back, as the audio hardware clock kept
-    // running while the output was interrupted
     _audNextTime = 0.0;
   };
 
@@ -218,9 +313,16 @@ function stopAudioScheduler(generation) {
   _audNextTime = 0.0;
   _audStreamRate = 0;
   _audRatio = 1.0;
+  _audBaseRatio = 1.0;
   _audPhase = 0.0;
   _audTail = null;
+  _audLeadFiltered = 0.0;
+  _audCorrection = 0.0;
+  _audCatchUp = false;
+  _audLastWallMs = 0.0;
+  _audResyncTime = 0.0;
   _audStats = null;
+  _audSession = null;
 
   if (_audContext) {
     try {
@@ -244,21 +346,37 @@ function resetAudioSchedulerForRetry() {
   _audNextTime = 0.0;
   _audStreamRate = 0;
   _audRatio = 1.0;
+  _audBaseRatio = 1.0;
   _audPhase = 0.0;
   _audTail = null;
+  _audClockSync = !!(typeof window !== 'undefined' && window && window._mlAudioClockSync);
+  _audLeadFiltered = 0.0;
+  _audCorrection = 0.0;
+  _audCatchUp = false;
+  _audLastWallMs = 0.0;
+  _audResyncTime = 0.0;
   if (_audContext) {
+    if (typeof window !== 'undefined' && window) {
+      window._mlAudioFrameErrors = 0;
+    }
     _audRunning = true;
     _audResetStatistics();
+    if (typeof _audResetSession === 'function') {
+      _audResetSession();
+    }
   } else {
     _audRunning = false;
     _audStats = null;
+    _audSession = null;
   }
 }
 
 // Adopt the format of the stream, which is only known once the first frame has been decoded
 function _audAdoptStreamFormat(sampleRate, channels) {
   _audStreamRate = sampleRate;
-  _audRatio = sampleRate / _audContext.sampleRate;
+  _audBaseRatio = sampleRate / _audContext.sampleRate;
+  _audRatio = _audBaseRatio;
+  _audCorrection = 0.0;
   _audPhase = 0.0;
   _audTail = null;
 
@@ -270,40 +388,105 @@ function _audAdoptStreamFormat(sampleRate, channels) {
 
   console.log('%c[audio.js, _audReceiveFrame]', 'color: teal;',
     'Rendering ' + channels + ' channels of ' + sampleRate + ' Hz audio' +
-    ' with a jitter buffer of ' + (window._mlAudioTargetMs || AUD_DEFAULT_TARGET_MS) + ' ms.');
+    ' with a jitter buffer of ' + (window._mlAudioTargetMs || AUD_DEFAULT_TARGET_MS) + ' ms' +
+    (_audClockSync ? ' and the clock sync enabled.' : '.'));
 }
 
-// Copy one frame out of the WASM heap into an audio buffer, resampling it to the sample rate of
-// the audio context when the two differ. The resampler interpolates from the last sample of the
-// previous frame and carries its position over, so no discontinuity is introduced at the frame
-// boundaries. Returns the buffer to schedule, or null when the frame produced no samples.
+// Steer the resampling ratio so that the schedule stays at the jitter buffer target.
+function _audSteerClock(lead, targetSeconds) {
+  _audLeadFiltered += AUD_SYNC_SMOOTHING * (lead - _audLeadFiltered);
+  var error = _audLeadFiltered - targetSeconds;
+
+  if (_audCorrection === 0.0 && Math.abs(error) < AUD_SYNC_START_SECONDS) {
+    return;
+  }
+  if (_audCorrection !== 0.0 && Math.abs(error) < AUD_SYNC_STOP_SECONDS) {
+    var whole = Math.round(_audPhase);
+    if (Math.abs(_audPhase - whole) < 0.02) {
+      _audCorrection = 0.0;
+      _audRatio = _audBaseRatio;
+      _audPhase = whole;
+    }
+    return;
+  }
+
+  _audCorrection = Math.max(-AUD_SYNC_MAX_CORRECTION, Math.min(AUD_SYNC_MAX_CORRECTION, AUD_SYNC_GAIN * error));
+  _audRatio = _audBaseRatio * (1.0 + _audCorrection);
+}
+
+// Downmix planar 5.1 (6 ch) or 7.1 (8 ch) PCM from Moonlight channel order
+// (FL, FR, FC, LFE, BL, BR, SL, SR) into reusable planar stereo scratch buffer.
+function _audDownmixFrameToStereo(heap, base, samples, channels, stride) {
+  var needed = 2 * stride;
+  if (!_audDownmixBuf || _audDownmixBuf.length < needed) {
+    _audDownmixBuf = new Float32Array(needed);
+  }
+  var fl = base;
+  var fr = base + stride;
+  var fc = base + 2 * stride;
+  var lfe = base + 3 * stride;
+  var bl = base + 4 * stride;
+  var br = base + 5 * stride;
+  var i;
+  if (channels === 6) {
+    for (i = 0; i < samples; i++) {
+      var common51 = AUD_DOWNMIX_CENTER * heap[fc + i] + AUD_DOWNMIX_LFE * heap[lfe + i];
+      _audDownmixBuf[i] = (heap[fl + i] + common51 + AUD_DOWNMIX_SURROUND * heap[bl + i]) * AUD_DOWNMIX_SCALE_51;
+      _audDownmixBuf[stride + i] = (heap[fr + i] + common51 + AUD_DOWNMIX_SURROUND * heap[br + i]) * AUD_DOWNMIX_SCALE_51;
+    }
+  } else {
+    var sl = base + 6 * stride;
+    var sr = base + 7 * stride;
+    for (i = 0; i < samples; i++) {
+      var common71 = AUD_DOWNMIX_CENTER * heap[fc + i] + AUD_DOWNMIX_LFE * heap[lfe + i];
+      _audDownmixBuf[i] = (heap[fl + i] + common71 + AUD_DOWNMIX_SURROUND * (heap[bl + i] + heap[sl + i])) * AUD_DOWNMIX_SCALE_71;
+      _audDownmixBuf[stride + i] = (heap[fr + i] + common71 + AUD_DOWNMIX_SURROUND * (heap[br + i] + heap[sr + i])) * AUD_DOWNMIX_SCALE_71;
+    }
+  }
+  return _audDownmixBuf;
+}
+
+// Copy one frame out of the WASM heap into an audio buffer, downmixing 5.1/7.1 to stereo when
+// the destination only exposes stereo, and resampling with a 4-point Catmull-Rom cubic kernel
+// when the sample rates differ or Audio clock sync is steering the ratio.
 function _audBuildBuffer(heapOffset, samples, channels, stride) {
-  var heap = Module.HEAPF32;
-  var base = heapOffset >> 2;
+  var srcHeap = Module.HEAPF32;
+  var srcBase = heapOffset >> 2;
+  var outChannels = channels;
+  var maxChannels = _audContext.destination ? _audContext.destination.maxChannelCount : 0;
+  if ((channels === 6 || channels === 8) && maxChannels > 0 && maxChannels <= 2) {
+    srcHeap = _audDownmixFrameToStereo(srcHeap, srcBase, samples, channels, stride);
+    srcBase = 0;
+    outChannels = 2;
+  }
+
   var channel;
 
-  if (_audRatio === 1.0) {
-    var direct = _audContext.createBuffer(channels, samples, _audContext.sampleRate);
-    for (channel = 0; channel < channels; channel++) {
-      var offset = base + channel * stride;
-      direct.getChannelData(channel).set(heap.subarray(offset, offset + samples));
+  // Copy the frame as it is until the resampler has been used for the first time
+  if (_audRatio === 1.0 && _audTail === null) {
+    var direct = _audContext.createBuffer(outChannels, samples, _audContext.sampleRate);
+    for (channel = 0; channel < outChannels; channel++) {
+      var offset = srcBase + channel * stride;
+      direct.getChannelData(channel).set(srcHeap.subarray(offset, offset + samples));
     }
     return direct;
   }
 
-  // Emit one sample for every position of the schedule that still falls inside this frame. The
-  // position may start just before the frame, in which case the first sample is interpolated
-  // from the tail of the previous frame that is held in _audTail.
-  var count = Math.max(0, Math.ceil((samples - 1 - _audPhase) / _audRatio));
-  var buffer = count > 0 ? _audContext.createBuffer(channels, count, _audContext.sampleRate) : null;
-
-  if (!_audTail || _audTail.length !== channels) {
-    _audTail = new Float32Array(channels);
+  // Handle very short frames safely without reading before the start of the frame
+  if (samples < 3) {
+    return null;
   }
 
-  for (channel = 0; channel < channels; channel++) {
-    var source = base + channel * stride;
-    var tail = _audTail[channel];
+  var count = Math.max(0, Math.ceil((samples - 2 - _audPhase) / _audRatio));
+  var buffer = count > 0 ? _audContext.createBuffer(outChannels, count, _audContext.sampleRate) : null;
+
+  if (!_audTail || _audTail.length !== 3 * outChannels) {
+    _audTail = new Float32Array(3 * outChannels);
+  }
+
+  for (channel = 0; channel < outChannels; channel++) {
+    var source = srcBase + channel * stride;
+    var tail = 3 * channel;
 
     if (buffer) {
       var output = buffer.getChannelData(channel);
@@ -311,38 +494,45 @@ function _audBuildBuffer(heapOffset, samples, channels, stride) {
       for (var index = 0; index < count; index++) {
         var whole = Math.floor(position);
         var fraction = position - whole;
-        // A position before the frame reads the last sample of the previous one, and the
-        // position never reaches the last sample of this frame, so whole + 1 stays in range
-        var first = whole < 0 ? tail : heap[source + whole];
-        var second = heap[source + whole + 1];
-        output[index] = first + (second - first) * fraction;
+        var i0 = whole - 1;
+        var i1 = whole;
+        var i2 = whole + 1;
+        var i3 = whole + 2;
+        var x0 = i0 < 0 ? _audTail[tail + Math.max(0, Math.min(2, 3 + i0))] : srcHeap[source + Math.min(samples - 1, i0)];
+        var x1 = i1 < 0 ? _audTail[tail + Math.max(0, Math.min(2, 3 + i1))] : srcHeap[source + Math.min(samples - 1, i1)];
+        var x2 = i2 < 0 ? _audTail[tail + Math.max(0, Math.min(2, 3 + i2))] : srcHeap[source + Math.min(samples - 1, i2)];
+        var x3 = i3 < 0 ? _audTail[tail + Math.max(0, Math.min(2, 3 + i3))] : srcHeap[source + Math.min(samples - 1, i3)];
+        output[index] = x1 + 0.5 * fraction * ((x2 - x0) + fraction * ((2.0 * x0 - 5.0 * x1 + 4.0 * x2 - x3) + fraction * (3.0 * (x1 - x2) + x3 - x0)));
         position += _audRatio;
       }
     }
 
-    _audTail[channel] = heap[source + samples - 1];
+    _audTail[tail] = srcHeap[source + samples - 3];
+    _audTail[tail + 1] = srcHeap[source + samples - 2];
+    _audTail[tail + 2] = srcHeap[source + samples - 1];
   }
 
-  // Move the position of the next output sample into the frame that follows this one
-  _audPhase = _audPhase + count * _audRatio - samples;
+  _audPhase = Math.max(-2.0, _audPhase + count * _audRatio - samples);
 
   return buffer;
 }
 
-// Schedule a decoded audio frame handed over by the WASM module
-//   heapOffset - byte offset of the planar 32-bit float samples in the WASM heap
-//   samples    - number of samples per channel in the frame
-//   channels   - number of channels of the frame (2 for Stereo, 6 for 5.1, 8 for 7.1)
-//   sampleRate - sample rate of the frame in Hz (48000)
-//   stride     - number of samples between the channels of the frame in the WASM heap
-//   sequence   - index of the frame in the stream, used to detect frames that never arrived
 function _audSetTargetMs(targetMs, generation) {
   if (generation === _audGeneration && _audRunning) {
     window._mlAudioTargetMs = targetMs;
   }
 }
 
-function _audReceiveFrame(heapOffset, samples, channels, sampleRate, stride, sequence, generation) {
+// Schedule a decoded audio frame handed over by the WASM module
+//   heapOffset   - byte offset of the planar 32-bit float samples in the WASM heap
+//   samples      - number of samples per channel in the frame
+//   channels     - number of channels of the frame (2 for Stereo, 6 for 5.1, 8 for 7.1)
+//   sampleRate   - sample rate of the frame in Hz (48000)
+//   stride       - number of samples between the channels of the frame in the WASM heap
+//   sequence     - index of the frame in the stream, used to detect frames that never arrived
+//   generation   - scheduler generation captured at stream start to discard stale frames
+//   arrivalGapMs - ms since the previous non-PLC packet on the audio thread (0 if omitted/first/PLC)
+function _audReceiveFrame(heapOffset, samples, channels, sampleRate, stride, sequence, generation, arrivalGapMs) {
   if (generation !== _audGeneration || !_audRunning || !_audContext) {
     return;
   }
@@ -350,16 +540,14 @@ function _audReceiveFrame(heapOffset, samples, channels, sampleRate, stride, seq
   var stats = _audStats;
   stats.received++;
 
-  // Count the frames the WASM module decoded that never reached the scheduler, which happens
-  // when the main thread was not serviced for long enough that the slot pool wrapped around
   if (stats.lastSequence >= 0 && sequence > stats.lastSequence + 1) {
     stats.decoderGaps += sequence - stats.lastSequence - 1;
+    if (_audSession) {
+      _audSession.decoderGaps += sequence - stats.lastSequence - 1;
+    }
   }
   stats.lastSequence = sequence;
 
-  // The audio context starts suspended when the stream begins without a user gesture, and the
-  // TV may suspend it again while it reconfigures its audio output, so resume it and let the
-  // next frame be the first one to be scheduled
   if (_audContext.state !== 'running') {
     if (_audContext.state === 'suspended') {
       try {
@@ -369,39 +557,71 @@ function _audReceiveFrame(heapOffset, samples, channels, sampleRate, stride, seq
       }
     }
     stats.notRunning++;
+    if (_audSession) {
+      _audSession.notRunning++;
+    }
     _audNextTime = 0.0;
     return;
   }
 
-  // Adopt the format of the stream, and the resampling it may call for, on the first frame
   if (sampleRate !== _audStreamRate) {
     _audAdoptStreamFormat(sampleRate, channels);
   }
 
-  // Read the position of the audio hardware clock, which always moves forward
   var now = _audContext.currentTime;
-
-  // Convert the jitter buffer target published by the WASM module to seconds
   var targetSeconds = (window._mlAudioTargetMs || AUD_DEFAULT_TARGET_MS) / 1000.0;
+  var hostPause = (arrivalGapMs || 0) > Math.max(2000.0 * targetSeconds, AUD_HOST_PAUSE_MIN_MS);
 
-  // Prime the schedule to the whole jitter buffer when it fell behind the clock, which happens
-  // on the first frame and whenever the main thread was stalled for longer than the frames that
-  // were left to play. Snapping to the clock itself would leave the schedule with no headroom
-  // at all, so the next stall of any length would leave another hole in the output.
-  if (_audNextTime < now) {
-    if (_audNextTime !== 0.0) {
+  var wallNow = _audNowMs();
+  if (_audCatchUp && (wallNow - _audLastWallMs >= 600.0 * samples / sampleRate || now >= _audResyncTime + targetSeconds)) {
+    _audCatchUp = false;
+  }
+  _audLastWallMs = wallNow;
+
+  var didResync = false;
+  if (_audNextTime === 0.0 || _audNextTime < now) {
+    if (_audNextTime !== 0.0 && !hostPause) {
+      try {
+        _audRecordSessionLead(_audNextTime - now);
+      } catch (error) {
+        _audSession = null;
+      }
       stats.underruns++;
+      if (_audSession) {
+        _audSession.underruns++;
+      }
+    }
+    if (_audSession) {
+      _audSession.leadAverage = targetSeconds;
     }
     _audNextTime = now + targetSeconds;
     _audPhase = 0.0;
     _audTail = null;
+    _audLeadFiltered = targetSeconds;
+    _audCorrection = 0.0;
+    _audRatio = _audBaseRatio;
+    _audCatchUp = true;
+    _audResyncTime = now;
+    didResync = true;
     stats.resyncs++;
   }
 
-  // Drop the frame once the schedule ran away from the clock by twice the jitter buffer, which
-  // keeps the audio delay bounded when the host produces audio faster than the TV plays it
-  if (_audNextTime > now + 2.0 * targetSeconds) {
+  // Right after a resync, trim back-to-back stall backlog to target + 2 frames (capped at 1.5x).
+  var catchUpLimit = Math.min(targetSeconds + 2.0 * samples / sampleRate, 1.5 * targetSeconds);
+  if (_audCatchUp && _audNextTime > now + catchUpLimit) {
+    stats.droppedCatchUp++;
+    if (_audSession) {
+      _audSession.droppedCatchUp++;
+    }
+    _audLogStatistics(false);
+    return;
+  }
+  // Upper bound lowered from 2.0x to 1.5x jitter buffer to keep audio delay tight.
+  if (_audNextTime > now + 1.5 * targetSeconds) {
     stats.droppedFull++;
+    if (_audSession) {
+      _audSession.droppedFull++;
+    }
     _audLogStatistics(false);
     return;
   }
@@ -409,11 +629,24 @@ function _audReceiveFrame(heapOffset, samples, channels, sampleRate, stride, seq
   var buffer = _audBuildBuffer(heapOffset, samples, channels, stride);
   if (!buffer) {
     stats.droppedEmpty++;
+    if (_audSession) {
+      _audSession.droppedEmpty++;
+    }
     _audLogStatistics(false);
     return;
   }
 
-  // Play the frame right after the frames that are already scheduled
+  if (!didResync && !hostPause) {
+    try {
+      _audRecordSessionLead(_audNextTime - now);
+    } catch (error) {
+      _audSession = null;
+    }
+    if (_audClockSync && !_audCatchUp) {
+      _audSteerClock(_audNextTime - now, targetSeconds);
+    }
+  }
+
   var source = _audContext.createBufferSource();
   source.buffer = buffer;
   source.connect(_audContext.destination);
@@ -421,7 +654,68 @@ function _audReceiveFrame(heapOffset, samples, channels, sampleRate, stride, seq
 
   _audRecordHeadroom(_audNextTime - now);
   stats.scheduled++;
+  if (_audSession) {
+    var lead = _audNextTime - now;
+    _audSession.leadAverage = _audSession.leadAverage > 0 ? _audSession.leadAverage + AUD_JITTER_SMOOTHING * (lead - _audSession.leadAverage) : lead;
+  }
 
   _audNextTime += buffer.duration;
   _audLogStatistics(false);
+}
+
+// Return summary lines for the performance overlay while Web Audio is active, or ''.
+function getAudioStatsLines() {
+  try {
+    if (!_audRunning || !_audContext || !_audSession) {
+      return '';
+    }
+    if (_audContext.state !== 'running') {
+      return typeof t === 'function' ? t('Audio (Web Audio): %1$s', _audContext.state) : ('Audio (Web Audio): ' + _audContext.state);
+    }
+
+    var tr = typeof t === 'function' ? t : function(s) {
+      var args = arguments;
+      return s.replace(/%(\d+)\$s/g, function(_m, idx) {
+        return args[parseInt(idx, 10)];
+      });
+    };
+
+    var session = _audSession;
+    var targetMs = window._mlAudioTargetMs || AUD_DEFAULT_TARGET_MS;
+    var format = function(value) {
+      return isFinite(value) ? String(Math.round(value)) : 'n/a';
+    };
+    var leadAverage = session.windowLeadCount > 0 ? session.windowLeadSum / session.windowLeadCount : NaN;
+    var deviceLatencyMs = NaN;
+    if (isFinite(_audContext.baseLatency)) {
+      var outputLatency = isFinite(_audContext.outputLatency) && _audContext.outputLatency > 0 ? _audContext.outputLatency : 0;
+      deviceLatencyMs = (_audContext.baseLatency + outputLatency) * 1000.0;
+    }
+
+    var suggestion;
+    if (session.underruns > 0 && !_audClockSync) {
+      suggestion = tr('raise to %1$s ms or enable Audio clock sync', String(Math.min(500, targetMs + 25)));
+    } else if (session.underruns > 0) {
+      suggestion = tr('raise to %1$s ms', String(Math.min(500, targetMs + 25)));
+    } else if (!_audClockSync) {
+      suggestion = tr('needs Audio clock sync');
+    } else if (Date.now() - session.since < AUD_SUGGESTION_MIN_MS) {
+      suggestion = tr('measuring');
+    } else {
+      suggestion = String(Math.min(500, Math.max(25, Math.ceil((session.maxDeficitMs + 10) / 25) * 25))) + ' ms';
+    }
+
+    var lines = tr('Audio buffer: %1$s ms, lead avg %2$s ms, min %3$s ms, browser latency %4$s ms',
+      String(targetMs), format(leadAverage), format(session.windowLeadMin), format(deviceLatencyMs)) + '\n' +
+      tr('Audio session: underruns %1$s, skipped %2$s, lost %3$s, buffer correction %4$s, suggested buffer %5$s',
+        String(session.underruns), String(session.droppedFull + session.droppedEmpty), String(session.decoderGaps),
+        _audClockSync ? (_audCorrection * 1e6).toFixed(0) + ' ppm' : tr('off'), suggestion);
+
+    session.windowLeadMin = Infinity;
+    session.windowLeadSum = 0.0;
+    session.windowLeadCount = 0;
+    return lines;
+  } catch (error) {
+    return '';
+  }
 }

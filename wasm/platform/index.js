@@ -159,8 +159,10 @@ function attachListeners() {
   $('#gcPersistSwitch').on('click', saveGcPersist);
   $('.audioBackendMenu li').on('click', saveAudioBackend);
   $('.audioConfigMenu li').on('click', saveAudioConfiguration);
+  $('.surroundQualityMenu li').on('click', saveSurroundQuality);
   $('#audioSyncSwitch').on('click', saveAudioSync);
   $('#jitterSlider').on('input', saveAudioJitter);
+  $('#audioClockSyncSwitch').on('click', saveAudioClockSync);
   $('#playHostAudioSwitch').on('click', savePlayHostAudio);
   $('#decryptHostAudioSwitch').on('click', saveDecryptHostAudio);
   $('#volumeBarSwitch').on('click', saveVolumeBar);
@@ -203,6 +205,7 @@ function attachListeners() {
   registerMenu('selectLanguage', Views.SelectLanguageMenu);
   registerMenu('selectAudioBackend', Views.SelectAudioBackendMenu);
   registerMenu('selectAudio', Views.SelectAudioMenu);
+  registerMenu('selectSurroundQuality', Views.SelectSurroundQualityMenu);
   registerMenu('selectAudioJitter', Views.SelectAudioJitterMenu);
   registerMenu('selectCodec', Views.SelectCodecMenu);
   registerMenu('selectVirtualDisplay', Views.SelectVirtualDisplayMenu);
@@ -3233,6 +3236,7 @@ var liveBitratePendingKbps = null;
 var hostMetricsTimer = null;
 var hostMetricsInFlight = false;
 var lastVideoStatsText = '';
+var lastAudioStatsText = '';
 var lastHostMetricsText = '';
 
 function formatHostHardwareMetrics(data) {
@@ -3274,15 +3278,21 @@ function formatHostHardwareMetrics(data) {
 
 function renderPerformanceStatsOverlay() {
   var el = $('#performance-stats');
-  if (!lastVideoStatsText && !lastHostMetricsText) {
+  if (!lastVideoStatsText && !lastAudioStatsText && !lastHostMetricsText) {
     el.css('background', 'transparent').text('');
     return;
   }
-  var combined = lastVideoStatsText;
-  if (lastHostMetricsText) {
-    combined = combined ? (combined + '\n' + lastHostMetricsText) : lastHostMetricsText;
+  var parts = [];
+  if (lastVideoStatsText) {
+    parts.push(lastVideoStatsText);
   }
-  el.css('background', 'rgba(0, 0, 0, 0.5)').text(combined);
+  if (lastAudioStatsText) {
+    parts.push(lastAudioStatsText);
+  }
+  if (lastHostMetricsText) {
+    parts.push(lastHostMetricsText);
+  }
+  el.css('background', 'rgba(0, 0, 0, 0.5)').text(parts.join('\n'));
 }
 
 function stopHostHardwareMetricsPolling() {
@@ -3328,11 +3338,17 @@ function startHostHardwareMetricsPolling() {
 function updateVideoStatsOverlay(text) {
   if (text === null || text === undefined || text === '') {
     lastVideoStatsText = '';
+    lastAudioStatsText = '';
     stopHostHardwareMetricsPolling();
     renderPerformanceStatsOverlay();
     return;
   }
   lastVideoStatsText = text;
+  if (typeof getAudioStatsLines === 'function') {
+    lastAudioStatsText = getAudioStatsLines() || '';
+  } else {
+    lastAudioStatsText = '';
+  }
   if (isInGame && api && api.hardwareMetricsVersion > 0) {
     startHostHardwareMetricsPolling();
   }
@@ -3346,6 +3362,7 @@ function onStreamOverlayReset() {
   }
   liveBitratePendingKbps = null;
   lastVideoStatsText = '';
+  lastAudioStatsText = '';
   stopHostHardwareMetricsPolling();
 }
 
@@ -3712,9 +3729,25 @@ function showLaunchClientWarning($root) {
   snackbarLogLong(displayText);
 }
 
-function sendNextStreamOptions(videoQos, audioQos, hdrMetadata) {
+var SURROUND_AUDIO_INFO = Object.freeze({
+  'Stereo': 0x030002,
+  '51Surround': 0x3F0006,
+  '71Surround': 0x63F0008
+});
+
+function getSurroundAudioInfo(audioConfig) {
+  if (audioConfig === '51Surround') {
+    return SURROUND_AUDIO_INFO['51Surround'];
+  }
+  if (audioConfig === '71Surround') {
+    return SURROUND_AUDIO_INFO['71Surround'];
+  }
+  return SURROUND_AUDIO_INFO['Stereo'];
+}
+
+function sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround) {
   if (typeof Module !== 'undefined' && Module && typeof Module.setNextStreamOptions === 'function') {
-    Module.setNextStreamOptions(!!videoQos, !!audioQos, !!hdrMetadata);
+    Module.setNextStreamOptions(!!videoQos, !!audioQos, !!hdrMetadata, efficientSurround !== false);
   }
 }
 
@@ -4099,6 +4132,7 @@ function startGame(host, appID, restartKind) {
   // handler of the key press that started the stream, because the audio context of a device
   // with an autoplay policy can only be created from a user gesture
   if (isWebAudioBackendSelected()) {
+    window._mlAudioClockSync = $('#audioClockSyncSwitch').parent().hasClass('is-checked');
     if (isRestart && typeof _audContext !== 'undefined' && _audContext && typeof resetAudioSchedulerForRetry === 'function') {
       resetAudioSchedulerForRetry();
     } else {
@@ -4206,8 +4240,11 @@ function startGame(host, appID, restartKind) {
       const flipXYfaceButtons = $('#flipXYfaceButtonsSwitch').parent().hasClass('is-checked') ? 1 : 0;
       var audioBackend = $('#selectAudioBackend').data('value').toString();
       var audioConfig = $('#selectAudio').data('value').toString();
+      var surroundQuality = ($('#selectSurroundQuality').data('value') || 'Efficient').toString();
+      const efficientSurround = surroundQuality !== 'High';
       const audioSync = $('#audioSyncSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const audioJitterMs = parseInt($('#jitterSlider').val());
+      const audioClockSync = $('#audioClockSyncSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const playHostAudio = $('#playHostAudioSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const decryptHostAudio = $('#decryptHostAudioSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const audioQos = $('#audioQosSwitch').parent().hasClass('is-checked') ? 1 : 0;
@@ -4251,8 +4288,10 @@ function startGame(host, appID, restartKind) {
       '\n Flip X/Y face buttons: ' + flipXYfaceButtons + 
       '\n Audio backend: ' + audioBackend + 
       '\n Audio configuration: ' + audioConfig + 
+      '\n Surround audio quality: ' + surroundQuality + 
       '\n Audio synchronization: ' + audioSync + 
       '\n Audio jitter buffer: ' + audioJitterMs + ' ms' +
+      '\n Audio clock sync: ' + audioClockSync +
       '\n Play host audio: ' + playHostAudio + 
       '\n Decrypt host audio: ' + decryptHostAudio + 
       '\n Prioritize sound on Wi-Fi: ' + audioQos + 
@@ -4310,7 +4349,7 @@ function startGame(host, appID, restartKind) {
           rikey, rikeyid, // Remote input key and key ID
           hdrMode, // Auto HDR video streaming
           playHostAudio, // Play audio on host and client device
-          0x030002, // Surround channel mask << 16 | Surround channel count
+          getSurroundAudioInfo(audioConfig), // Surround channel mask << 16 | Surround channel count
           gamepadMask, // Connect gamepad mask
           launchOptions
         ).then(function(launchResult) {
@@ -4348,7 +4387,7 @@ function startGame(host, appID, restartKind) {
             }
             beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
               audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
-            sendNextStreamOptions(videoQos, audioQos, hdrMetadata);
+            sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround);
             sendMessage('startRequest', [
               host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
               host.appVersion, host.gfeVersion, sessionUrl, codecModes,
@@ -4402,7 +4441,7 @@ function startGame(host, appID, restartKind) {
         rikey, rikeyid, // Remote input key and key ID
         hdrMode, // Auto HDR video streaming
         playHostAudio, // Play audio on host and client device
-        0x030002, // Surround channel mask << 16 | Surround channel count
+        getSurroundAudioInfo(audioConfig), // Surround channel mask << 16 | Surround channel count
         gamepadMask, // Connect gamepad mask
         launchOptions
       ).then(function(launchResult) {
@@ -4445,7 +4484,7 @@ function startGame(host, appID, restartKind) {
           }
           beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
             audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
-          sendNextStreamOptions(videoQos, audioQos, hdrMetadata);
+          sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround);
           sendMessage('startRequest', [
             host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
             host.appVersion, host.gfeVersion, sessionUrl, codecModes,
@@ -5051,21 +5090,30 @@ function updateAudioBackendSettings() {
   if (isAudioOutputDisabled()) {
     // Neither setting applies when the audio stream is discarded
     $('#audioConfigOption').hide();
+    $('#surroundQualityOption').hide();
     $('#audioSyncOption').hide();
     $('#audioJitterOption').hide();
+    $('#audioClockSyncOption').hide();
     $('#decryptHostAudioOption').hide();
   } else {
-    // These two settings apply to all active backends, so show them normally
+    // These settings apply to all active backends
     $('#audioConfigOption').show();
     $('#decryptHostAudioOption').show();
+    if (isSurroundAudioSelected()) {
+      $('#surroundQualityOption').show();
+    } else {
+      $('#surroundQualityOption').hide();
+    }
     // Check which backend is selected and show the appropriate setting for that backend
     if (isWebAudioBackendSelected()) {
       // The Web Audio backend schedules the audio itself using the jitter buffer
       $('#audioSyncOption').hide();
       $('#audioJitterOption').show();
+      $('#audioClockSyncOption').show();
     } else {
       // The EMSS backend drops audio packets to stay in sync instead of buffering them
       $('#audioJitterOption').hide();
+      $('#audioClockSyncOption').hide();
       $('#audioSyncOption').show();
     }
   }
@@ -5074,6 +5122,12 @@ function updateAudioBackendSettings() {
 // Check whether the Web Audio backend is the currently selected audio backend
 function isWebAudioBackendSelected() {
   return $('#selectAudioBackend').data('value') === 'WebAudio';
+}
+
+// Check whether 5.1 or 7.1 surround audio is currently selected
+function isSurroundAudioSelected() {
+  var cfg = $('#selectAudio').data('value');
+  return cfg === '51Surround' || cfg === '71Surround';
 }
 
 // Check whether the audio output is disabled in the audio backend setting
@@ -5086,9 +5140,25 @@ function saveAudioConfiguration() {
   $('#selectAudio').text($(this).text()).attr('data-value', chosenAudioConfig).data('value', chosenAudioConfig);
   console.log('%c[index.js, saveAudioConfiguration]', 'color: green;', 'Saving audioConfig value: ' + chosenAudioConfig);
   storeData('audioConfig', chosenAudioConfig, null);
+  updateAudioBackendSettings();
 
   // Trigger warning check after changing audio configuration
   warnAudioConfiguration();
+}
+
+function saveSurroundQuality() {
+  var chosenQuality = $(this).data('value');
+  $('#selectSurroundQuality').text($(this).text()).attr('data-value', chosenQuality).data('value', chosenQuality);
+  console.log('%c[index.js, saveSurroundQuality]', 'color: green;', 'Saving surroundQuality value: ' + chosenQuality);
+  storeData('surroundQuality', chosenQuality, null);
+}
+
+function saveAudioClockSync() {
+  setTimeout(() => {
+    const chosenClockSync = $('#audioClockSyncSwitch').parent().hasClass('is-checked');
+    console.log('%c[index.js, saveAudioClockSync]', 'color: green;', 'Saving audio clock sync state: ' + chosenClockSync);
+    storeData('audioClockSync', chosenClockSync, null);
+  }, 100);
 }
 
 function warnAudioConfiguration() {
@@ -5497,12 +5567,14 @@ function restoreDefaultsSettingsValues() {
   const defaultAudioBackend = 'EMSS';
   $('#selectAudioBackend').text('EMSS').attr('data-value', defaultAudioBackend).data('value', defaultAudioBackend);
   storeData('audioBackend', defaultAudioBackend, null);
-  // Show the settings of the restored audio backend
-  updateAudioBackendSettings();
 
   const defaultAudioConfig = 'Stereo';
   $('#selectAudio').text('Stereo').attr('data-value', defaultAudioConfig).data('value', defaultAudioConfig);
   storeData('audioConfig', defaultAudioConfig, null);
+
+  const defaultSurroundQuality = 'Efficient';
+  $('#selectSurroundQuality').text(typeof t === 'function' ? t('Efficient') : 'Efficient').attr('data-value', defaultSurroundQuality).data('value', defaultSurroundQuality);
+  storeData('surroundQuality', defaultSurroundQuality, null);
 
   const defaultAudioSync = false;
   document.querySelector('#audioSyncBtn').MaterialSwitch.off();
@@ -5512,6 +5584,11 @@ function restoreDefaultsSettingsValues() {
   $('#selectAudioJitter').html(defaultAudioJitter + ' ms');
   $('#jitterSlider')[0].MaterialSlider.change(defaultAudioJitter);
   storeData('audioJitter', defaultAudioJitter, null);
+
+  const defaultAudioClockSync = false;
+  document.querySelector('#audioClockSyncBtn').MaterialSwitch.off();
+  storeData('audioClockSync', defaultAudioClockSync, null);
+  updateAudioBackendSettings();
 
   const defaultPlayHostAudio = false;
   document.querySelector('#playHostAudioBtn').MaterialSwitch.off();
@@ -5870,6 +5947,18 @@ function loadUserDataCb() {
         }
       });
     }
+    updateAudioBackendSettings();
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored surroundQuality preferences.');
+  getData('surroundQuality', function(previousValue) {
+    var quality = (previousValue.surroundQuality === 'High' || previousValue.surroundQuality === 'Efficient')
+      ? previousValue.surroundQuality : 'Efficient';
+    $('.surroundQualityMenu li').each(function() {
+      if ($(this).data('value') === quality) {
+        $('#selectSurroundQuality').text($(this).text()).attr('data-value', quality).data('value', quality);
+      }
+    });
   });
 
   console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored audioSync preferences.');
@@ -5888,6 +5977,15 @@ function loadUserDataCb() {
     $('#jitterSlider')[0].MaterialSlider.change(previousValue.audioJitter != null ? previousValue.audioJitter : '100');
     // Update the audio jitter buffer field based on the given value
     $('#selectAudioJitter').html($('#jitterSlider').val() + ' ms');
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored audioClockSync preferences.');
+  getData('audioClockSync', function(previousValue) {
+    if (previousValue.audioClockSync === true) {
+      document.querySelector('#audioClockSyncBtn').MaterialSwitch.on();
+    } else {
+      document.querySelector('#audioClockSyncBtn').MaterialSwitch.off();
+    }
   });
 
   console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored playHostAudio preferences.');
