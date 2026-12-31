@@ -260,6 +260,44 @@ if (typeof module !== 'undefined' && module.exports) {
   };
 }
 
+var rejectedVideoTrack = null;
+var streamCodecFallback = '';
+
+function parseVideoTrackRejection(text) {
+  var match = /^([^,]+),(\d+),(\d+),(\d+)$/.exec(String(text || '').trim());
+  if (!match) {
+    return null;
+  }
+  return {
+    codec: match[1],
+    width: parseInt(match[2], 10),
+    height: parseInt(match[3], 10),
+    fps: parseInt(match[4], 10),
+  };
+}
+
+function showVideoTrackRejection(rejection, codecFallback) {
+  var codec = rejection.codec;
+  console.warn('%c[messages.js, showVideoTrackRejection]', 'color: gray;',
+    'Warning: The TV rejected the video track: ' + codec + ' at ' + rejection.width + 'x' + rejection.height + '@' + rejection.fps +
+    (codecFallback ? ' (the host provided ' + codecFallback + ' instead of the selected codec)' : ''));
+  if (codec.indexOf('AV1') === 0) {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec === 'H.264' && codecFallback === 'H264' && (rejection.width > 1920 || rejection.height > 1080)) {
+    snackbarLogLong('The PC can\'t encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Choose a resolution up to 1080p.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec === 'H.264' && codecFallback === 'H264') {
+    snackbarLogLong('The PC can\'t encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Lower the frame rate.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec === 'H.264' && (rejection.width > 1920 || rejection.height > 1080)) {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or a resolution up to 1080p.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec === 'H.264') {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or lower the frame rate.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec.indexOf('Main10') >= 0) {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Turn off HDR, or lower the resolution or frame rate.', codec, rejection.width, rejection.height, rejection.fps);
+  } else {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Lower the resolution or frame rate.', codec, rejection.width, rejection.height, rejection.fps);
+  }
+}
+
 /**
  * handleMessage - Handles messages from the Wasm module
  *
@@ -288,6 +326,10 @@ function handleMessage(msg) {
     $('#wasm_module').css('display', 'none');
     // Show a termination snackbar message if the termination was unexpected
     var errorCode = parseInt(msg.replace('streamTerminated: ', ''));
+    var videoTrackRejection = rejectedVideoTrack;
+    rejectedVideoTrack = null;
+    var codecFallback = streamCodecFallback;
+    streamCodecFallback = '';
     if (typeof onStreamTerminatedBeforeLeave === 'function') {
       onStreamTerminatedBeforeLeave(errorCode);
     }
@@ -320,7 +362,14 @@ function handleMessage(msg) {
         snackbarLogLong('The host PC reported a fatal video encoding error. Try disabling HDR mode, changing the streaming resolution, or changing your host PC\'s display resolution.');
         break;
       case -200: // ERROR_VIDEO_SETUP_FAILED
-        snackbarLogLong('The TV was unable to start the streaming with the selected video settings. Try reducing the resolution or frame rate and consider changing the codec.');
+        if (!videoTrackRejection) {
+          snackbarLogLong('The TV was unable to start the streaming with the selected video settings. Try reducing the resolution or frame rate and consider changing the codec.');
+        } else {
+          showVideoTrackRejection(videoTrackRejection, codecFallback);
+        }
+        break;
+      case -201: // ERROR_VIDEO_PLAYER_FAILED
+        snackbarLogLong('The video player of the TV stopped with an error during the stream. Start the stream again; if it keeps happening, try a lower bitrate, resolution or frame rate.');
         break;
       case -300: // ML_ERROR_RTSP_DECRYPT_FAILED
         snackbarLogLong('The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.');
@@ -365,6 +414,27 @@ function handleMessage(msg) {
   } else if (msg.indexOf('ProgressMsg: ') === 0) {
     // Show progress message under loading spinner
     $('#loadingSpinnerMessage').text(translateBackendMessage(msg.replace('ProgressMsg: ', '')));
+  } else if (msg.indexOf('CodecFallbackMsg: ') === 0) {
+    switch (msg.replace('CodecFallbackMsg: ', '')) {
+      case 'HEVC':
+        streamCodecFallback = 'HEVC';
+        snackbarLogLong('The host PC can\'t encode the selected codec, so the stream uses HEVC instead.');
+        break;
+      case 'H264':
+        streamCodecFallback = 'H264';
+        snackbarLogLong('The host PC can\'t encode the selected codec, so the stream uses H.264 instead, which Samsung TVs generally decode only up to 1080p.');
+        break;
+      case 'SDR':
+        snackbarLogLong('The host PC can\'t encode 10-bit video with this codec, so the stream runs without HDR.');
+        break;
+      case 'SDR8':
+        snackbarLogLong('The host PC can\'t encode 10-bit video with this codec, so the stream uses 8-bit SDR instead.');
+        break;
+      default:
+        break;
+    }
+  } else if (msg.indexOf('VideoTrackRejected: ') === 0) {
+    rejectedVideoTrack = parseVideoTrackRejection(msg.replace('VideoTrackRejected: ', ''));
   } else if (msg.indexOf('TransientMsg: ') === 0) {
     // Show transient message as notification
     snackbarLogLong(translateBackendMessage(msg.replace('TransientMsg: ', '')));

@@ -108,7 +108,7 @@ assert(html.includes('id="videoQosOption"') && html.includes('id="videoQosBtn"')
 assert(nav.includes("'audioQosBtn'"), 'AudioSettings includes audioQosBtn');
 assert(nav.includes("'videoQosBtn'"), 'VideoSettings includes videoQosBtn');
 
-assert.match(headerHpp, /void SetNextStreamOptions\(bool videoQos, bool audioQos\);/);
+assert.match(headerHpp, /void SetNextStreamOptions\(bool videoQos, bool audioQos\b[^)]*\);/);
 assert.match(mainCpp, /emscripten::function\("setNextStreamOptions", &setNextStreamOptions\);/);
 assert.match(mainCpp, /const bool videoQos = m_NextVideoQos;[\s\S]*?const bool audioQos = m_NextAudioQos;[\s\S]*?m_NextVideoQos = true;[\s\S]*?m_NextAudioQos = true;/);
 assert.match(mainCpp, /m_StreamConfig\.disableAudioQos = !audioQos;/);
@@ -116,7 +116,7 @@ assert.match(mainCpp, /m_StreamConfig\.disableVideoQos = !videoQos;/);
 
 // Both resume and launch invoke sendNextStreamOptions right before startRequest
 const startGameSrc = extractFunction(indexJs, 'startGame');
-assert.strictEqual((startGameSrc.match(/sendNextStreamOptions\(videoQos, audioQos\);\s*sendMessage\('startRequest'/g) || []).length, 2,
+assert.strictEqual((startGameSrc.match(/sendNextStreamOptions\(videoQos, audioQos[^)]*\);\s*sendMessage\('startRequest'/g) || []).length, 2,
   'both resume and launch pass videoQos/audioQos before startRequest');
 
 // Connection listener wires ControlStreamConnected, suppresses -300 stage dialog, and posts status asynchronously

@@ -60,6 +60,7 @@ const expectedJavaScriptSuites = [
   'tests/upstream_v118_integration_tests.js',
   'tests/upstream_v120_integration_tests.js',
   'tests/vibepollo_features_tests.js',
+  'tests/video_hdr_thread_pool_tests.js',
   'tests/volume_tests.js',
   'tests/wasm_atomics_guard_tests.js',
 ];

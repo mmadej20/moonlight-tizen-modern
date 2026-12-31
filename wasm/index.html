@@ -126,6 +126,7 @@
                 <li class="mdl-menu__item" data-value="1280:720" data-i18n="1280 x 720 (720p)">1280 x 720 (720p)</li>
                 <li class="mdl-menu__item" data-value="1920:1080" data-i18n="1920 x 1080 (1080p)">1920 x 1080 (1080p)</li>
                 <li class="mdl-menu__item" data-value="2560:1440" data-i18n="2560 x 1440 (1440p)">2560 x 1440 (1440p)</li>
+                <li class="mdl-menu__item" data-value="3200:1800" data-i18n="3200 x 1800 (1800p)">3200 x 1800 (1800p)</li>
                 <li class="mdl-menu__item" data-value="3840:2160" data-i18n="3840 x 2160 (4K)">3840 x 2160 (4K)</li>
               </ul>
             </div>
@@ -152,8 +153,8 @@
               </div>
               <div class="videoBitrateMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectBitrate">
                 <span id="bitrateLowestValue">0.5</span>
-                <input type="range" id="bitrateSlider" class="mdl-slider mdl-js-slider" min="0.5" max="150" step="0.5" value="10">
-                <span id="bitrateHighestValue">150</span>
+                <input type="range" id="bitrateSlider" class="mdl-slider mdl-js-slider" min="0.5" max="250" step="0.5" value="10">
+                <span id="bitrateHighestValue">250</span>
               </div>
             </div>
             <div class="setting-option">
@@ -485,6 +486,23 @@
                   <input type="checkbox" id="hdrModeSwitch" class="mdl-switch__input">
                   <span class="mdl-switch__label" data-i18n="Allow high dynamic range for vibrant colors and enhanced contrast">
                     Allow high dynamic range for vibrant colors and enhanced contrast
+                  </span>
+                </label>
+              </div>
+            </div>
+            <div class="setting-option" id="hdrMetadataOption">
+              <label>
+                <span data-i18n="HDR static metadata">HDR static metadata</span>
+                <span class="badge badge-experimental" data-i18n="Experimental">Experimental</span>
+              </label>
+              <span class="mdl-list__item-text-body" data-i18n="- Passes the HDR metadata of the display of the PC (peak brightness, color primaries) to the TV with every HEVC and AV1 keyframe, so that its HDR tone mapping matches. Disable it if HDR streams fail to start or look wrong.">
+                - Passes the HDR metadata of the display of the PC (peak brightness, color primaries) to the TV with every HEVC and AV1 keyframe, so that its HDR tone mapping matches. Disable it if HDR streams fail to start or look wrong.
+              </span>
+              <div id="hdrMetadataMenu">
+                <label id="hdrMetadataBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="hdrMetadataSwitch">
+                  <input type="checkbox" id="hdrMetadataSwitch" class="mdl-switch__input">
+                  <span class="mdl-switch__label" data-i18n="Pass host HDR10 static metadata with HEVC and AV1 keyframes">
+                    Pass host HDR10 static metadata with HEVC and AV1 keyframes
                   </span>
                 </label>
               </div>

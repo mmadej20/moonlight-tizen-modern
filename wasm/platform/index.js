@@ -58,6 +58,12 @@ var pageHiddenTimestamp = 0; // Flag indicating the timestamp calculated since t
 var wasStreamStoppedInBackground = false; // Flag indicating whether streaming was stopped while the page was hidden, initial value is false
 var STREAM_RETRY_DELAY_MS = 1500;
 var HOST_START_HOLD_MS = 11000;
+var THREAD_POOL_SIZE = 20;
+var THREAD_POOL_PARALLEL_LOADS = 3;
+var THREAD_POOL_WAIT_TIMEOUT_MS = 5000;
+var THREAD_POOL_LOGGED_WAIT_MS = 50;
+var CODEC_MODES_REFRESH_TIMEOUT_MS = 1500;
+var threadPoolFill = null;
 var streamLaunchId = 0;
 var streamLaunchHost = null;
 var streamLaunchAppId = null;
@@ -162,6 +168,7 @@ function attachListeners() {
   $('#audioQosSwitch').on('click', saveAudioQos);
   $('.videoCodecMenu li').on('click', saveVideoCodec);
   $('#hdrModeSwitch').on('click', saveHdrMode);
+  $('#hdrMetadataSwitch').on('click', saveHdrMetadata);
   $('#sdr10BitSwitch').on('click', saveSdr10Bit);
   $('#fullRangeSwitch').on('click', saveFullRange);
   $('#gameModeSwitch').on('click', saveGameMode);
@@ -635,6 +642,8 @@ function restoreUiAfterWasmLoad() {
   // Navigate to the Hosts view
   Navigation.push(Views.Hosts);
   showHostsMode();
+  // Warm the remaining WASM stream workers in the background now that Hosts UI is visible
+  fillThreadPool();
   // Set focus to current item and/or scroll to the current host row
   setTimeout(() => Navigation.switch(), 100);
 
@@ -3368,7 +3377,7 @@ function applyLiveBitrateChange(deltaMbps) {
     return;
   }
   var minMbps = 1;
-  var maxMbps = 150;
+  var maxMbps = 250;
   var currentMbps = Number(currentStream.bitrateMbps) || 10;
   var nextMbps = Math.max(minMbps, Math.min(maxMbps, Math.round((currentMbps + deltaMbps) * 2) / 2));
   if (nextMbps === currentMbps) {
@@ -3703,10 +3712,186 @@ function showLaunchClientWarning($root) {
   snackbarLogLong(displayText);
 }
 
-function sendNextStreamOptions(videoQos, audioQos) {
+function sendNextStreamOptions(videoQos, audioQos, hdrMetadata) {
   if (typeof Module !== 'undefined' && Module && typeof Module.setNextStreamOptions === 'function') {
-    Module.setNextStreamOptions(!!videoQos, !!audioQos);
+    Module.setNextStreamOptions(!!videoQos, !!audioQos, !!hdrMetadata);
   }
+}
+
+var threadPoolWaitTimedOut = false;
+
+function normalizeCodecModes(modes) {
+  return (typeof modes === 'number' && isFinite(modes)) ? (modes | 0) : 0;
+}
+
+// Lazily spawn the remaining Emscripten pthread workers after Hosts UI is visible so app startup is ~2x faster.
+// Every call returns the same promise; it resolves to true when all THREAD_POOL_SIZE workers are ready, or false
+// if worker creation failed (never rejects).
+function fillThreadPool() {
+  if (threadPoolFill) {
+    return threadPoolFill;
+  }
+  threadPoolFill = new Promise(function(resolve) {
+    if (typeof PThread === 'undefined' || !PThread ||
+        !Array.isArray(PThread.unusedWorkers) || !Array.isArray(PThread.runningWorkers) ||
+        typeof PThread.allocateUnusedWorkers !== 'function') {
+      resolve(true);
+      return;
+    }
+    var startTime = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+      ? performance.now()
+      : Date.now();
+    var missing = THREAD_POOL_SIZE - PThread.unusedWorkers.length - PThread.runningWorkers.length;
+    if (missing <= 0) {
+      resolve(true);
+      return;
+    }
+    var loading = 0;
+    var isComplete = true;
+    var loadNext = function() {
+      if (missing > 0) {
+        var worker = null;
+        var callbackFired = false;
+        var beforeLen = PThread.unusedWorkers.length;
+        missing--;
+        loading++;
+        try {
+          PThread.allocateUnusedWorkers(1, function() {
+            callbackFired = true;
+            if (worker) {
+              PThread.unusedWorkers.push(worker);
+            }
+            loading--;
+            loadNext();
+          });
+          // Emscripten pushes the new worker onto unusedWorkers immediately before it finishes loading.
+          // Pop it until its ready callback fires so no stream thread receives a half-loaded worker.
+          if (!callbackFired && PThread.unusedWorkers.length > beforeLen) {
+            worker = PThread.unusedWorkers.pop();
+          }
+          return;
+        } catch (error) {
+          if (PThread.unusedWorkers.length > beforeLen) {
+            PThread.unusedWorkers.pop();
+          }
+          console.warn('%c[index.js, fillThreadPool]', 'color: green;',
+            'Warning: Failed to load the threads of the module, so a stream creates the missing ones itself! Returned error was: ' + error);
+          missing = 0;
+          loading--;
+          isComplete = false;
+        }
+      }
+      if (loading === 0) {
+        threadPoolWaitTimedOut = false;
+        var elapsed = Math.round(((typeof performance !== 'undefined' && typeof performance.now === 'function')
+          ? performance.now()
+          : Date.now()) - startTime);
+        if (isComplete) {
+          console.log('%c[index.js, fillThreadPool]', 'color: green;',
+            'All ' + THREAD_POOL_SIZE + ' threads of the module are loaded, ' + elapsed + ' ms after the hosts showed.');
+        }
+        resolve(isComplete);
+      }
+    };
+    for (var i = Math.min(THREAD_POOL_PARALLEL_LOADS, missing); i > 0; i--) {
+      loadNext();
+    }
+  });
+  return threadPoolFill;
+}
+
+// Wait up to THREAD_POOL_WAIT_TIMEOUT_MS (5 s) for the lazy worker pool before starting a stream.
+// If a previous wait already timed out and the pool still has not finished, skip stalling again.
+function waitForThreadPool() {
+  if (threadPoolWaitTimedOut) {
+    return Promise.resolve();
+  }
+  var nowFn = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+    ? function() { return performance.now(); }
+    : function() { return Date.now(); };
+  var waitStartTime = nowFn();
+  var timeoutId = null;
+  var timeout = new Promise(function(resolve) {
+    timeoutId = setTimeout(function() {
+      timeoutId = null;
+      resolve(null);
+    }, THREAD_POOL_WAIT_TIMEOUT_MS);
+  });
+  return Promise.race([fillThreadPool(), timeout]).then(function(isComplete) {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    var waitTime = Math.round(nowFn() - waitStartTime);
+    if (isComplete === null) {
+      threadPoolWaitTimedOut = true;
+      var loadedCount = (typeof PThread !== 'undefined' && PThread &&
+        Array.isArray(PThread.unusedWorkers) && Array.isArray(PThread.runningWorkers))
+        ? (PThread.unusedWorkers.length + PThread.runningWorkers.length)
+        : 0;
+      console.warn('%c[index.js, waitForThreadPool]', 'color: green;',
+        'Warning: Only ' + loadedCount + ' of ' + THREAD_POOL_SIZE + ' threads of the module are loaded after ' + waitTime + ' ms, so the stream starts without the others.');
+    } else if (waitTime >= THREAD_POOL_LOGGED_WAIT_MS) {
+      console.log('%c[index.js, waitForThreadPool]', 'color: green;',
+        'The start of the stream waited ' + waitTime + ' ms for the threads of the module.');
+    }
+  });
+}
+
+// Re-read ServerCodecModeSupport right after launch/resume succeeds (bounded by CODEC_MODES_REFRESH_TIMEOUT_MS)
+// because Sunshine/Apollo may have just brought up a virtual display and re-probed 10-bit/AV1/HEVC encoders.
+function refreshCodecModesBeforeStream(host) {
+  var previousModes = normalizeCodecModes(host ? host.serverCodecModeSupport : 0);
+  if (!host || typeof host.refreshServerInfo !== 'function') {
+    return Promise.resolve(previousModes);
+  }
+  var timeoutId = null;
+  var timeout = new Promise(function(resolve) {
+    timeoutId = setTimeout(function() {
+      timeoutId = null;
+      resolve(false);
+    }, CODEC_MODES_REFRESH_TIMEOUT_MS);
+  });
+  var refreshPromise;
+  try {
+    refreshPromise = Promise.resolve(host.refreshServerInfo());
+  } catch (syncError) {
+    clearTimeout(timeoutId);
+    console.warn('%c[index.js, refreshCodecModesBeforeStream]', 'color: green;',
+      'Warning: Failed to start server info refresh before the stream! Returned error was: ' + syncError);
+    return Promise.resolve(previousModes);
+  }
+  var refresh = refreshPromise.then(function() {
+    return true;
+  }, function(failedRefreshInfo) {
+    console.warn('%c[index.js, refreshCodecModesBeforeStream]', 'color: green;',
+      'Warning: Failed to refresh the server info before the stream! Returned error was: ' + failedRefreshInfo);
+    return false;
+  });
+  return Promise.race([refresh, timeout]).then(function(refreshed) {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    if (!refreshed) {
+      console.warn('%c[index.js, refreshCodecModesBeforeStream]', 'color: green;',
+        'Warning: Using the earlier codec modes of the host: ' + previousModes);
+      return previousModes;
+    }
+    var refreshedModes = normalizeCodecModes(host.serverCodecModeSupport);
+    console.log('%c[index.js, refreshCodecModesBeforeStream]', 'color: green;',
+      'Codec modes of the host for this stream: ' + refreshedModes);
+    return refreshedModes;
+  });
+}
+
+function prepareStreamStart(host) {
+  var threads = waitForThreadPool();
+  return refreshCodecModesBeforeStream(host).then(function(codecModes) {
+    return threads.then(function() {
+      return normalizeCodecModes(codecModes);
+    });
+  });
 }
 
 function onControlStreamConnected() {
@@ -3887,6 +4072,12 @@ function startGame(host, appID, restartKind) {
   streamLaunchAppId = appID;
   streamLaunchAnsweredAt = 0;
   streamControlConnected = false;
+  if (typeof rejectedVideoTrack !== 'undefined') {
+    rejectedVideoTrack = null;
+  }
+  if (typeof streamCodecFallback !== 'undefined') {
+    streamCodecFallback = '';
+  }
   if (!isRestart) {
     streamRetried = {};
     streamLaunchAppTitle = '';
@@ -4022,6 +4213,7 @@ function startGame(host, appID, restartKind) {
       const audioQos = $('#audioQosSwitch').parent().hasClass('is-checked') ? 1 : 0;
       var videoCodec = $('#selectCodec').data('value').toString();
       const hdrMode = $('#hdrModeSwitch').parent().hasClass('is-checked') ? 1 : 0;
+      const hdrMetadata = $('#hdrMetadataSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const sdr10Bit = $('#sdr10BitSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const fullRange = $('#fullRangeSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const gameMode = $('#gameModeSwitch').parent().hasClass('is-checked') ? 1 : 0;
@@ -4066,6 +4258,7 @@ function startGame(host, appID, restartKind) {
       '\n Prioritize sound on Wi-Fi: ' + audioQos + 
       '\n Video codec: ' + videoCodec + 
       '\n Video HDR mode: ' + hdrMode + 
+      '\n HDR static metadata: ' + hdrMetadata + 
       '\n Full color range: ' + fullRange + 
       '\n Game Mode: ' + gameMode + 
       '\n Prioritize picture on Wi-Fi: ' + videoQos + 
@@ -4147,23 +4340,32 @@ function startGame(host, appID, restartKind) {
           }
           showLaunchClientWarning($root);
           streamLaunchAnsweredAt = Date.now();
-          // Start stream request
-          beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
-            audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
-          sendNextStreamOptions(videoQos, audioQos);
-          sendMessage('startRequest', [
-            host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
-            host.appVersion, host.gfeVersion, $root.find('sessionUrl0').text().trim(), host.serverCodecModeSupport,
-            framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons,
-            audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
-            gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
-          ]).then(function() {
-            if (launchId === streamLaunchId) {
-              streamLaunchPending = false;
+          var sessionUrl = $root.find('sessionUrl0').text().trim();
+          // Wait for lazy WASM workers and fresh host codec modes before native stream start
+          prepareStreamStart(host).then(function(codecModes) {
+            if (launchId !== streamLaunchId) {
+              return;
             }
-            startTimeline.mark('native start');
+            beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
+              audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
+            sendNextStreamOptions(videoQos, audioQos, hdrMetadata);
+            sendMessage('startRequest', [
+              host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
+              host.appVersion, host.gfeVersion, sessionUrl, codecModes,
+              framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons,
+              audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
+              gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
+            ]).then(function() {
+              if (launchId === streamLaunchId) {
+                streamLaunchPending = false;
+              }
+              startTimeline.mark('native start');
+            }, function(error) {
+              logDiagnostic('Stream start request was rejected: ' + error);
+              handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
+            });
           }, function(error) {
-            logDiagnostic('Stream start request was rejected: ' + error);
+            logDiagnostic('Stream preparation failed: ' + error);
             handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
           });
         }, function(failedResumeApp) {
@@ -4235,23 +4437,32 @@ function startGame(host, appID, restartKind) {
         }
         showLaunchClientWarning($root);
         streamLaunchAnsweredAt = Date.now();
-        // Start stream request
-        beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
-          audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
-        sendNextStreamOptions(videoQos, audioQos);
-        sendMessage('startRequest', [
-          host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
-          host.appVersion, host.gfeVersion, $root.find('sessionUrl0').text().trim(), host.serverCodecModeSupport,
-          framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons,
-          audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
-          gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
-        ]).then(function() {
-          if (launchId === streamLaunchId) {
-            streamLaunchPending = false;
+        var sessionUrl = $root.find('sessionUrl0').text().trim();
+        // Wait for lazy WASM workers and fresh host codec modes before native stream start
+        prepareStreamStart(host).then(function(codecModes) {
+          if (launchId !== streamLaunchId) {
+            return;
           }
-          startTimeline.mark('native start');
+          beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
+            audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
+          sendNextStreamOptions(videoQos, audioQos, hdrMetadata);
+          sendMessage('startRequest', [
+            host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
+            host.appVersion, host.gfeVersion, sessionUrl, codecModes,
+            framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons,
+            audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
+            gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
+          ]).then(function() {
+            if (launchId === streamLaunchId) {
+              streamLaunchPending = false;
+            }
+            startTimeline.mark('native start');
+          }, function(error) {
+            logDiagnostic('Stream start request was rejected: ' + error);
+            handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
+          });
         }, function(error) {
-          logDiagnostic('Stream start request was rejected: ' + error);
+          logDiagnostic('Stream preparation failed: ' + error);
           handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
         });
       }, function(failedLaunchApp) {
@@ -4567,17 +4778,17 @@ function saveFramerate() {
 }
 
 function warnResolutionFramerate() {
-  var chosenResolutionWidth = $('#selectResolution').data('value').split(':')[0];
-  var chosenResolutionHeight = $('#selectResolution').data('value').split(':')[1];
-  var chosenFramerate = $('#selectFramerate').data('value');
+  var chosenResolutionWidth = parseInt($('#selectResolution').data('value').split(':')[0], 10);
+  var chosenResolutionHeight = parseInt($('#selectResolution').data('value').split(':')[1], 10);
+  var chosenFramerate = parseInt($('#selectFramerate').data('value'), 10);
 
   // Video resolution and frame rate warning
-  if (!resFpsWarning && chosenResolutionWidth > '1920' && chosenResolutionHeight > '1080' && chosenFramerate > '60') {
+  if (!resFpsWarning && chosenResolutionWidth > 1920 && chosenResolutionHeight > 1080 && chosenFramerate > 60) {
     // Warn only if video resolution is greater than 1080p and frame rate is greater than 60 FPS
     snackbarLogLong('Warning: This resolution and frame rate may not perform well on lower-end devices or slower connections!');
     // Set flag for video resolution and frame rate warning
     resFpsWarning = true;
-  } else if (resFpsWarning && (chosenResolutionWidth <= '1920' || chosenResolutionHeight <= '1080' || chosenFramerate <= '60')) {
+  } else if (resFpsWarning && (chosenResolutionWidth <= 1920 || chosenResolutionHeight <= 1080 || chosenFramerate <= 60)) {
     // Reset the flag for video resolution and frame rate warning if the condition goes back to normal (1080p and 60 FPS)
     resFpsWarning = false;
   }
@@ -4654,6 +4865,16 @@ function standardBitratePresets() {
     } else if (frameRate === '120') { // 120 FPS
       $('#bitrateSlider')[0].MaterialSlider.change('60');
     }
+  } else if (res === '3200:1800') { // 1800p
+    if (frameRate === '30') { // 30 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('30');
+    } else if (frameRate === '60') { // 60 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('60');
+    } else if (frameRate === '90') { // 90 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('80');
+    } else if (frameRate === '120') { // 120 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('100');
+    }
   } else if (res === '3840:2160') { // 2160p
     if (frameRate === '30') { // 30 FPS
       $('#bitrateSlider')[0].MaterialSlider.change('40');
@@ -4697,12 +4918,15 @@ function optimizeBitratePresets() {
   var finalBitrate = Math.round(baseBitrate * codecMultiplier);
 
   // Apply the default bitrate value in case of invalid calculation
-  if (finalBitrate <= 0) {
-    finalBitrate = 10;
+  if (!isFinite(finalBitrate) || finalBitrate <= 0) {
+    finalBitrate = 10000;
   }
 
+  // Clamp to the slider range (0.5 - 250 Mbps)
+  var sliderMbps = Math.max(0.5, Math.min(250, finalBitrate / 1000));
+
   // Set the bitrate slider value based on the calculated optimized bitrate
-  $('#bitrateSlider')[0].MaterialSlider.change(finalBitrate / 1000);
+  $('#bitrateSlider')[0].MaterialSlider.change(sliderMbps);
 
   // Update the bitrate value
   saveBitrate();
@@ -5032,6 +5256,14 @@ function updateHdrMode() {
   }, 100);
 }
 
+function saveHdrMetadata() {
+  setTimeout(() => {
+    const chosenHdrMetadata = $('#hdrMetadataSwitch').parent().hasClass('is-checked');
+    console.log('%c[index.js, saveHdrMetadata]', 'color: green;', 'Saving HDR static metadata state: ' + chosenHdrMetadata);
+    storeData('hdrMetadata', chosenHdrMetadata, null);
+  }, 100);
+}
+
 function saveSdr10Bit() {
   setTimeout(() => {
     const chosenSdr10Bit = $('#sdr10BitSwitch').parent().hasClass('is-checked');
@@ -5309,6 +5541,10 @@ function restoreDefaultsSettingsValues() {
   } else {
     // Keep turned off and disabled for TVs that are not HDR compatible
   }
+
+  const defaultHdrMetadata = false;
+  document.querySelector('#hdrMetadataBtn').MaterialSwitch.off();
+  storeData('hdrMetadata', defaultHdrMetadata, null);
 
   const defaultFullRange = false;
   document.querySelector('#fullRangeBtn').MaterialSwitch.off();
@@ -5723,6 +5959,18 @@ function loadUserDataCb() {
       document.querySelector('#hdrModeBtn').MaterialSwitch.off();
     } else {
       document.querySelector('#hdrModeBtn').MaterialSwitch.on();
+    }
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored hdrMetadata preferences.');
+  getData('hdrMetadata', function(previousValue) {
+    if (!isHdrCapable) {
+      document.querySelector('#hdrMetadataBtn').MaterialSwitch.off();
+      document.querySelector('#hdrMetadataBtn').MaterialSwitch.disable();
+    } else if (previousValue.hdrMetadata == null || previousValue.hdrMetadata == false) {
+      document.querySelector('#hdrMetadataBtn').MaterialSwitch.off(); // Off by default (experimental)
+    } else {
+      document.querySelector('#hdrMetadataBtn').MaterialSwitch.on();
     }
   });
 

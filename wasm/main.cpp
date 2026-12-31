@@ -1,6 +1,8 @@
 #include "moonlight_wasm.hpp"
 #include "diagnostic_log.hpp"
+#include "player_errors.hpp"
 #include "rfi_capabilities.hpp"
+#include "video_config.hpp"
 
 #include <stdio.h>
 #include <string.h>
@@ -68,11 +70,17 @@ MoonlightInstance::MoonlightInstance()
     m_MediaCallbackListenerOwners(),
     m_StreamMediaContext(),
     m_CurrentMediaListeners(nullptr),
+    m_MediaElementListener(this),
     m_MediaElement("wasm_module"),
     m_Source(nullptr),
     m_AudioTrack(),
     m_VideoTrack() {
       m_Dispatcher.start();
+      const auto mediaListenerResult = m_MediaElement.SetListener(&m_MediaElementListener);
+      if (!mediaListenerResult) {
+        ClLogMessage("%s", FormatPlayerSetupRejectedLog("the listener of the media element",
+          static_cast<int>(mediaListenerResult.operation_result)).c_str());
+      }
     }
 
 MoonlightInstance::~MoonlightInstance() { 
@@ -295,6 +303,14 @@ void* MoonlightInstance::ConnectionThreadFunc(void* context) {
     serverInfo.serverCodecModeSupport = SCM_H264;
     PostToJs("Selecting the fallback server code mode to: SCM_H264");
   }
+  // Use the codec modes reported by the host when reliable so negotiation only picks profiles
+  // the host encoder can actually start (e.g. HEVC Main fallback instead of failing Main10).
+  if (HasReliableHostCodecModes(me->m_ServerCodecModeSupport)) {
+    serverInfo.serverCodecModeSupport = me->m_ServerCodecModeSupport;
+    char hostModes[64];
+    snprintf(hostModes, sizeof(hostModes), "0x%x", static_cast<unsigned int>(me->m_ServerCodecModeSupport));
+    PostToJs(std::string("Using the server codec mode support of the host: ") + hostModes);
+  }
 
   // Initialize the audio renderer capabilities with the value shared by both audio backends
   MoonlightInstance::s_ArCallbacks.capabilities = CAPABILITY_DIRECT_SUBMIT;
@@ -327,6 +343,11 @@ void* MoonlightInstance::ConnectionThreadFunc(void* context) {
     me->m_Running.store(false);
     return nullptr;
   }
+  if (me->m_VideoSourceFailed.exchange(false)) {
+    me->m_Running.store(false);
+    me->StopConnection(ERROR_VIDEO_PLAYER_FAILED);
+    return nullptr;
+  }
 
   const int inputThreadResult =
     me->m_InputThread.Create(MoonlightInstance::InputThreadFunc, me);
@@ -355,8 +376,10 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   // Take the per-start options supplied right before StartStream() and reset to defaults
   const bool videoQos = m_NextVideoQos;
   const bool audioQos = m_NextAudioQos;
+  const bool hdrMetadata = m_NextHdrMetadata;
   m_NextVideoQos = true;
   m_NextAudioQos = true;
+  m_NextHdrMetadata = false;
 
   if (!m_ConnectionLifecycle.TryStart()) {
     return MessageResult::Reject(emscripten::val(GS_WRONG_STATE));
@@ -377,6 +400,7 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   }
 
   m_ConnectionCancelled.store(false);
+  m_VideoSourceFailed.store(false);
   m_WebAudioGeneration = EM_ASM_INT({
     return typeof _audGeneration === 'number' ? _audGeneration : 0;
   });
@@ -418,6 +442,7 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   PostToJs("Setting the Video codec to: " + videoCodec);
   PostToJs("Setting the Video HDR mode to: " + std::to_string(hdrMode));
   PostToJs("Setting the 10-bit SDR mode to: " + std::to_string(sdr10Bit));
+  PostToJs("Setting the HDR static metadata to: " + std::to_string(hdrMetadata));
   PostToJs("Setting the Full color range to: " + std::to_string(fullRange));
   PostToJs("Setting the Game mode to: " + std::to_string(gameMode));
   PostToJs("Setting the Disable connection warnings to: " + std::to_string(disableWarnings));
@@ -485,35 +510,36 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   // Store the audio configuration value from the stream configurations
   m_AudioConfig = m_StreamConfig.audioConfiguration;
 
-  // Initialize the supported video format with default value
-  m_StreamConfig.supportedVideoFormats = 0;
+  // Initialize the supported video format with same-bit-depth AV1 -> HEVC fallback
   const bool use10Bit = hdrMode || sdr10Bit;
-  // Handle setting of supported video format values ​​based on the selected codec
-  if (videoCodec == "H264") { // H.264
-    // Apply the appropriate value for the H.264 codec
-    m_StreamConfig.supportedVideoFormats |= VIDEO_FORMAT_H264;
-    PostToJs("Selecting the video format to: VIDEO_FORMAT_H264");
-  } else if (videoCodec == "HEVC") { // HEVC
-    // Apply Main10 for HDR or 10-bit SDR, otherwise 8-bit Main
-    m_StreamConfig.supportedVideoFormats |= use10Bit ? VIDEO_FORMAT_H265_MAIN10 : VIDEO_FORMAT_H265;
-    PostToJs(use10Bit ? "Selecting the video format to: VIDEO_FORMAT_H265_MAIN10" : "Selecting the video format to: VIDEO_FORMAT_H265");
-  } else if (videoCodec == "AV1") { // AV1
-    // Apply Main10 for HDR or 10-bit SDR, otherwise 8-bit Main
-    m_StreamConfig.supportedVideoFormats |= use10Bit ? VIDEO_FORMAT_AV1_MAIN10 : VIDEO_FORMAT_AV1_MAIN8;
-    PostToJs(use10Bit ? "Selecting the video format to: VIDEO_FORMAT_AV1_MAIN10" : "Selecting the video format to: VIDEO_FORMAT_AV1_MAIN8");
-  } else { // Unknown
-    // Default case for unsupported codec selection
+  bool skippedAv1 = false;
+  if (videoCodec != "H264" && videoCodec != "HEVC" && videoCodec != "AV1") {
     ClLogMessage("Unsupported video codec '%s' detected! Reverting to the default codec...\n", videoCodec.c_str());
   }
-  // Handle fall back logic for supported video formats
-  if (m_StreamConfig.supportedVideoFormats == 0) { // Unset
-    // Fallback to H.264 if no codec was selected
-    m_StreamConfig.supportedVideoFormats = VIDEO_FORMAT_H264;
+  m_StreamConfig.supportedVideoFormats =
+    SelectSupportedVideoFormats(videoCodec, use10Bit, serverCodecModeSupport, &skippedAv1);
+  if (videoCodec == "H264") {
+    m_RequestedVideoFormat = VIDEO_FORMAT_H264;
+    PostToJs("Selecting the video format to: VIDEO_FORMAT_H264");
+  } else if (videoCodec == "HEVC") {
+    m_RequestedVideoFormat = use10Bit ? VIDEO_FORMAT_H265_MAIN10 : VIDEO_FORMAT_H265;
+    PostToJs(use10Bit ? "Selecting the video format to: VIDEO_FORMAT_H265_MAIN10" : "Selecting the video format to: VIDEO_FORMAT_H265");
+  } else if (videoCodec == "AV1") {
+    m_RequestedVideoFormat = use10Bit ? VIDEO_FORMAT_AV1_MAIN10 : VIDEO_FORMAT_AV1_MAIN8;
+    if (!skippedAv1) {
+      PostToJs(use10Bit ? "Selecting the video format to: VIDEO_FORMAT_AV1_MAIN10" : "Selecting the video format to: VIDEO_FORMAT_AV1_MAIN8");
+    } else {
+      PostToJs("Skipping the video format AV1, because the host can't encode it with the selected 10-bit/HDR mode");
+    }
+    PostToJs(use10Bit ? "Selecting the fallback video format to: VIDEO_FORMAT_H265_MAIN10" : "Selecting the fallback video format to: VIDEO_FORMAT_H265");
+  } else {
+    m_RequestedVideoFormat = VIDEO_FORMAT_H264;
     PostToJs("Selecting the fallback video format to: VIDEO_FORMAT_H264");
   }
 
+  // Use 1 slice per frame for optimal compression on the TV's hardware decoder
   s_DrCallbacks.capabilities = decoderCapabilitiesWithOptionalRfi(
-    CAPABILITY_SLICES_PER_FRAME(4),
+    CAPABILITY_SLICES_PER_FRAME(1),
     speculativeRfi,
     m_StreamConfig.supportedVideoFormats);
   ClLogMessage("Decoder renderer capabilities: 0x%X (RFI recovery %s)\n",
@@ -523,14 +549,15 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   // Initialize the color space with default value
   m_StreamConfig.colorSpace = 0;
   // Apply the desired color space ​based on the HDR toggle switch state.
-  // Uses Rec. 709 for standard HD video to prevent unwanted color shifts 
+  // Uses Rec. 709 for standard HD video (including 10-bit SDR) to prevent unwanted color shifts
   // caused by the SD-intended Rec. 601, and Rec. 2020 for HDR streams.
   m_StreamConfig.colorSpace |= hdrMode ? COLORSPACE_REC_2020 : COLORSPACE_REC_709;
 
-  // Initialize the color range with default value
-  m_StreamConfig.colorRange = 0;
-  // Apply the desired color range ​based on the toggle switch state
-  m_StreamConfig.colorRange |= fullRange ? COLOR_RANGE_FULL : COLOR_RANGE_LIMITED;
+  // Apply color range: HDR10 always uses Limited range to prevent PQ clipping; SDR and 10-bit SDR follow fullRange
+  m_StreamConfig.colorRange = GetStreamColorRange(fullRange, hdrMode, m_StreamConfig.supportedVideoFormats);
+  if (fullRange && m_StreamConfig.colorRange == COLOR_RANGE_LIMITED) {
+    PostToJs("Selecting the color range to: COLOR_RANGE_LIMITED, because a stream with HDR on uses the limited range whatever the Full color range switch says");
+  }
 
   // Apply encryption audio only when decrypt host audio is enabled, otherwise disable encryption
   m_StreamConfig.encryptionFlags = decryptHostAudio ? ENCFLG_AUDIO : ENCFLG_NONE;
@@ -578,6 +605,7 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   m_DecryptHostAudioEnabled = decryptHostAudio;
   m_HdrModeEnabled = hdrMode;
   m_Sdr10BitEnabled = sdr10Bit;
+  m_HdrMetadataEnabled = hdrMetadata;
   m_FullRangeEnabled = fullRange;
   m_GameModeEnabled = gameMode;
   m_DisableWarningsEnabled = disableWarnings;
@@ -841,14 +869,15 @@ MessageResult startStream(std::string host, int httpPort, std::string width, std
   speculativeRfi, sdr10Bit);
 }
 
-void MoonlightInstance::SetNextStreamOptions(bool videoQos, bool audioQos) {
+void MoonlightInstance::SetNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata) {
   m_NextVideoQos = videoQos;
   m_NextAudioQos = audioQos;
+  m_NextHdrMetadata = hdrMetadata;
 }
 
-void setNextStreamOptions(bool videoQos, bool audioQos) {
+void setNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata) {
   if (g_Instance) {
-    g_Instance->SetNextStreamOptions(videoQos, audioQos);
+    g_Instance->SetNextStreamOptions(videoQos, audioQos, hdrMetadata);
   }
 }
 

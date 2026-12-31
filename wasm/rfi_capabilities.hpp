@@ -10,17 +10,18 @@ inline int decoderCapabilitiesWithOptionalRfi(
     return baseCapabilities;
   }
 
+  int capabilities = baseCapabilities;
   if (supportedVideoFormats & VIDEO_FORMAT_MASK_H264) {
-    return baseCapabilities | CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC;
+    capabilities |= CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC;
   }
 
   if (supportedVideoFormats & VIDEO_FORMAT_MASK_H265) {
-    return baseCapabilities | CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC;
+    capabilities |= CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC;
   }
 
   if (supportedVideoFormats & VIDEO_FORMAT_MASK_AV1) {
-    return baseCapabilities | CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1;
+    capabilities |= CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1;
   }
 
-  return baseCapabilities;
+  return capabilities;
 }

@@ -104,6 +104,8 @@ constexpr const char* kCanvasName = "#wasm_module";
 // Error code reported when the TV rejects the video stream or doesn't start it in time,
 // which usually means the TV doesn't support the selected resolution or frame rate
 #define ERROR_VIDEO_SETUP_FAILED -200
+// Error code reported when the TV media player fails or keeps rejecting frames after playback started
+#define ERROR_VIDEO_PLAYER_FAILED -201
 
 class MoonlightInstance {
   public:
@@ -115,7 +117,7 @@ class MoonlightInstance {
     std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
     std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
     bool sdr10Bit);
-  void SetNextStreamOptions(bool videoQos, bool audioQos);
+  void SetNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata);
   MessageResult StopStream();
 
   MessageResult CancelRequest(int callbackId);
@@ -163,6 +165,9 @@ class MoonlightInstance {
   static void ClLogMessage(const char* format, ...);
   static void ClControllerRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor);
   static void ClConnectionStatusUpdate(int connectionStatus);
+  static void ClSetHdrMode(bool enabled);
+
+  void OnHostHdrModeChanged(bool enabled);
 
   void DidChangeFocus(bool got_focus);
   bool InitializeRenderingSurface(int width, int height);
@@ -201,9 +206,18 @@ class MoonlightInstance {
     void OnSourceOpen() override;
     void OnSourceOpenPending() override;
     void OnSourceClosed() override;
+    void OnPipelineError(samsung::wasm::MediaPipelineError error, const char* message) override;
   private:
     MoonlightInstance* m_Instance;
     const MediaOperationEpoch::Context m_MediaContext;
+  };
+  class MediaElementListener
+    : public samsung::html::HTMLMediaElementListener {
+  public:
+    explicit MediaElementListener(MoonlightInstance* instance);
+    void OnError(samsung::html::MediaError error, const char* message) override;
+  private:
+    MoonlightInstance* m_Instance;
   };
   class AudioTrackListener
     : public samsung::wasm::ElementaryMediaTrackListener {
@@ -295,16 +309,20 @@ class MoonlightInstance {
   bool m_DecryptHostAudioEnabled;
   bool m_HdrModeEnabled;
   bool m_Sdr10BitEnabled;
+  bool m_HdrMetadataEnabled = false;
   bool m_FullRangeEnabled;
   bool m_GameModeEnabled;
   bool m_DisableWarningsEnabled;
+  int m_RequestedVideoFormat = 0;
   std::atomic<bool> m_PerformanceStatsEnabled{false};
 
   STREAM_CONFIGURATION m_StreamConfig;
   bool m_NextVideoQos = true;
   bool m_NextAudioQos = true;
+  bool m_NextHdrMetadata = false;
   ConnectionLifecycle m_ConnectionLifecycle;
   std::atomic<bool> m_ConnectionCancelled{false};
+  std::atomic<bool> m_VideoSourceFailed{false};
   std::atomic<bool> m_TerminationReported{false};
   std::atomic<int> m_StopErrorCode{0};
   std::atomic<bool> m_Running{false};
@@ -342,6 +360,8 @@ class MoonlightInstance {
     m_MediaCallbackListenerOwners;
   MediaOperationEpoch::Context m_StreamMediaContext;
   MediaCallbackListeners* m_CurrentMediaListeners;
+  // Declared before m_MediaElement so it outlives the media element that holds it as its listener
+  MediaElementListener m_MediaElementListener;
   samsung::html::HTMLMediaElement m_MediaElement;
   std::unique_ptr<samsung::wasm::ElementaryMediaStreamSource> m_Source;
   samsung::wasm::ElementaryMediaTrack m_AudioTrack;
@@ -374,7 +394,7 @@ MessageResult startStream(std::string host, int httpPort, std::string width, std
   std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
   std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
   bool sdr10Bit);
-void setNextStreamOptions(bool videoQos, bool audioQos);
+void setNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata);
 MessageResult stopStream();
 
 MessageResult cancelRequest(int callbackId);

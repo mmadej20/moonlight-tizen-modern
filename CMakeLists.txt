@@ -199,6 +199,8 @@ set_target_properties(moonlight-wasm
 target_compile_features(moonlight-wasm PUBLIC cxx_std_17)
 # The level goes into the module, so that every stream log says which build it came from
 target_compile_definitions(moonlight-wasm PRIVATE MOONLIGHT_OPT_LEVEL_TEXT="${MOONLIGHT_OPT_LEVEL}")
+# PTHREAD_POOL_SIZE=2 spawns only the initial host-request thread and a spare before Hosts UI appears;
+# fillThreadPool() in wasm/platform/index.js lazily warms the remaining 18 workers before streaming.
 set_target_properties(moonlight-wasm
     PROPERTIES
         LINK_FLAGS
@@ -210,7 +212,7 @@ set_target_properties(moonlight-wasm
              -s TOTAL_STACK=16777216 \
              -s NO_EXIT_RUNTIME=1 \
              -s USE_PTHREADS=1 \
-             -s PTHREAD_POOL_SIZE=20 \
+             -s PTHREAD_POOL_SIZE=2 \
              -s WASM=1 \
              -s ENVIRONMENT_MAY_BE_TIZEN \
              -s USE_CRYPTO=1 \

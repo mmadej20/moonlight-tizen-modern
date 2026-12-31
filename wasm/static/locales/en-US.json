@@ -470,5 +470,21 @@
   "Prioritize picture on Wi-Fi": "Prioritize picture on Wi-Fi",
   "- On the home network, asks the PC to send the picture with priority (DSCP), as before. Turn it off as a test if frames arrive slowly over Wi-Fi at a high bitrate: the PC then sends the picture like any other data. The sound has its own switch, Prioritize sound on Wi-Fi, in the Audio Settings.": "- On the home network, asks the PC to send the picture with priority (DSCP), as before. Turn it off as a test if frames arrive slowly over Wi-Fi at a high bitrate: the PC then sends the picture like any other data. The sound has its own switch, Prioritize sound on Wi-Fi, in the Audio Settings.",
   "The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.": "The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.",
-  "Waiting for the PC to release the earlier start...": "Waiting for the PC to release the earlier start..."
+  "Waiting for the PC to release the earlier start...": "Waiting for the PC to release the earlier start...",
+  "3200 x 1800 (1800p)": "3200 x 1800 (1800p)",
+  "HDR static metadata": "HDR static metadata",
+  "- Passes the HDR metadata of the display of the PC (peak brightness, color primaries) to the TV with every HEVC and AV1 keyframe, so that its HDR tone mapping matches. Disable it if HDR streams fail to start or look wrong.": "- Passes the HDR metadata of the display of the PC (peak brightness, color primaries) to the TV with every HEVC and AV1 keyframe, so that its HDR tone mapping matches. Disable it if HDR streams fail to start or look wrong.",
+  "Pass host HDR10 static metadata with HEVC and AV1 keyframes": "Pass host HDR10 static metadata with HEVC and AV1 keyframes",
+  "The video player of the TV stopped with an error during the stream. Start the stream again; if it keeps happening, try a lower bitrate, resolution or frame rate.": "The video player of the TV stopped with an error during the stream. Start the stream again; if it keeps happening, try a lower bitrate, resolution or frame rate.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec.": "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec.",
+  "The PC can't encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Choose a resolution up to 1080p.": "The PC can't encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Choose a resolution up to 1080p.",
+  "The PC can't encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Lower the frame rate.": "The PC can't encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Lower the frame rate.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or a resolution up to 1080p.": "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or a resolution up to 1080p.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or lower the frame rate.": "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or lower the frame rate.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Turn off HDR, or lower the resolution or frame rate.": "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Turn off HDR, or lower the resolution or frame rate.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Lower the resolution or frame rate.": "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Lower the resolution or frame rate.",
+  "The host PC can't encode the selected codec, so the stream uses HEVC instead.": "The host PC can't encode the selected codec, so the stream uses HEVC instead.",
+  "The host PC can't encode the selected codec, so the stream uses H.264 instead, which Samsung TVs generally decode only up to 1080p.": "The host PC can't encode the selected codec, so the stream uses H.264 instead, which Samsung TVs generally decode only up to 1080p.",
+  "The host PC can't encode 10-bit video with this codec, so the stream runs without HDR.": "The host PC can't encode 10-bit video with this codec, so the stream runs without HDR.",
+  "The host PC can't encode 10-bit video with this codec, so the stream uses 8-bit SDR instead.": "The host PC can't encode 10-bit video with this codec, so the stream uses 8-bit SDR instead."
 }

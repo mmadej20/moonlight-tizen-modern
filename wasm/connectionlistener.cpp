@@ -109,6 +109,12 @@ void MoonlightInstance::ClConnectionStatusUpdate(int connectionStatus) {
   }
 }
 
+void MoonlightInstance::ClSetHdrMode(bool enabled) {
+  if (g_Instance) {
+    g_Instance->OnHostHdrModeChanged(enabled);
+  }
+}
+
 CONNECTION_LISTENER_CALLBACKS MoonlightInstance::s_ClCallbacks = {
   .stageStarting = MoonlightInstance::ClStageStarting,
   .stageComplete = MoonlightInstance::ClStageComplete,
@@ -118,4 +124,5 @@ CONNECTION_LISTENER_CALLBACKS MoonlightInstance::s_ClCallbacks = {
   .logMessage = MoonlightInstance::ClLogMessage,
   .rumble = MoonlightInstance::ClControllerRumble,
   .connectionStatusUpdate = MoonlightInstance::ClConnectionStatusUpdate,
+  .setHdrMode = MoonlightInstance::ClSetHdrMode,
 };

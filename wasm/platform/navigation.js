@@ -1523,6 +1523,7 @@ const Views = {
     view: new ListView(() => [
       'selectCodec',
       'hdrModeBtn',
+      'hdrMetadataBtn',
       'sdr10BitBtn',
       'fullRangeBtn',
       'gameModeBtn',

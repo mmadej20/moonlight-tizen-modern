@@ -470,5 +470,21 @@
   "Prioritize picture on Wi-Fi": "Priorizar a imagem no Wi-Fi",
   "- On the home network, asks the PC to send the picture with priority (DSCP), as before. Turn it off as a test if frames arrive slowly over Wi-Fi at a high bitrate: the PC then sends the picture like any other data. The sound has its own switch, Prioritize sound on Wi-Fi, in the Audio Settings.": "- Na rede local, pede ao PC que envie a imagem com prioridade (DSCP), como até agora. Desative como teste se os quadros chegarem devagar pelo Wi-Fi com uma taxa de bits alta: o PC então envia a imagem como qualquer outro dado. O som tem sua própria opção, Priorizar o som no Wi-Fi, nas Configurações de áudio.",
   "The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.": "O PC ainda está mantendo um início anterior, por exemplo, de outro dispositivo. Aguarde alguns segundos e inicie novamente.",
-  "Waiting for the PC to release the earlier start...": "Aguardando o PC liberar o início anterior..."
+  "Waiting for the PC to release the earlier start...": "Aguardando o PC liberar o início anterior...",
+  "3200 x 1800 (1800p)": "3200 x 1800 (1800p)",
+  "HDR static metadata": "Metadados estáticos de HDR",
+  "- Passes the HDR metadata of the display of the PC (peak brightness, color primaries) to the TV with every HEVC and AV1 keyframe, so that its HDR tone mapping matches. Disable it if HDR streams fail to start or look wrong.": "- Envia os metadados de HDR da tela do PC (brilho máximo, cores primárias) para a TV em cada quadro-chave HEVC e AV1 para alinhar o mapeamento de tons HDR. Desative se transmissões HDR não iniciarem ou ficarem incorretas.",
+  "Pass host HDR10 static metadata with HEVC and AV1 keyframes": "Enviar metadados estáticos HDR10 do host nos quadros-chave HEVC e AV1",
+  "The video player of the TV stopped with an error during the stream. Start the stream again; if it keeps happening, try a lower bitrate, resolution or frame rate.": "O player de vídeo da TV parou com um erro durante a transmissão. Inicie a transmissão novamente; se continuar acontecendo, tente reduzir a taxa de bits, a resolução ou a taxa de quadros.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec.": "A TV rejeitou %1$s em %2$sx%3$s@%4$s FPS. Escolha HEVC como codec de vídeo.",
+  "The PC can't encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Choose a resolution up to 1080p.": "O PC não consegue codificar o codec selecionado e enviou %1$s, que a TV rejeitou em %2$sx%3$s@%4$s FPS. Escolha uma resolução até 1080p.",
+  "The PC can't encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Lower the frame rate.": "O PC não consegue codificar o codec selecionado e enviou %1$s, que a TV rejeitou em %2$sx%3$s@%4$s FPS. Reduza a taxa de quadros.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or a resolution up to 1080p.": "A TV rejeitou %1$s em %2$sx%3$s@%4$s FPS. Escolha HEVC como codec de vídeo ou uma resolução até 1080p.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or lower the frame rate.": "A TV rejeitou %1$s em %2$sx%3$s@%4$s FPS. Escolha HEVC como codec de vídeo ou reduza a taxa de quadros.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Turn off HDR, or lower the resolution or frame rate.": "A TV rejeitou %1$s em %2$sx%3$s@%4$s FPS. Desative o HDR ou reduza a resolução ou a taxa de quadros.",
+  "The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Lower the resolution or frame rate.": "A TV rejeitou %1$s em %2$sx%3$s@%4$s FPS. Reduza a resolução ou a taxa de quadros.",
+  "The host PC can't encode the selected codec, so the stream uses HEVC instead.": "O PC host não consegue codificar o codec selecionado, portanto a transmissão usa HEVC.",
+  "The host PC can't encode the selected codec, so the stream uses H.264 instead, which Samsung TVs generally decode only up to 1080p.": "O PC host não consegue codificar o codec selecionado, portanto a transmissão usa H.264, que as TVs Samsung geralmente decodificam apenas até 1080p.",
+  "The host PC can't encode 10-bit video with this codec, so the stream runs without HDR.": "O PC host não consegue codificar vídeo de 10 bits com este codec, portanto a transmissão funciona sem HDR.",
+  "The host PC can't encode 10-bit video with this codec, so the stream uses 8-bit SDR instead.": "O PC host não consegue codificar vídeo de 10 bits com este codec, portanto a transmissão usa SDR de 8 bits."
 }

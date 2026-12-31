@@ -43,6 +43,12 @@ int main() {
       baseCapabilities, true, VIDEO_FORMAT_AV1_MAIN10) ==
       (baseCapabilities | CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1));
 
+  // Combined AV1 + HEVC fallback formats advertise RFI for both codecs
+  assert(decoderCapabilitiesWithOptionalRfi(
+      CAPABILITY_SLICES_PER_FRAME(1), true, VIDEO_FORMAT_AV1_MAIN10 | VIDEO_FORMAT_H265_MAIN10) ==
+      (CAPABILITY_SLICES_PER_FRAME(1) | CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1 |
+       CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC));
+
   std::cout << "speculative_rfi_policy_tests: PASS\n";
   return 0;
 }

@@ -1,6 +1,10 @@
 #include "moonlight_wasm.hpp"
+#include "av1_hdr_metadata.hpp"
 #include "media_track_diagnostics.hpp"
+#include "player_errors.hpp"
+#include "video_config.hpp"
 #include "video_timing.hpp"
+#include "video_track_rejection.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -10,9 +14,12 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <assert.h>
 #include <pthread.h>
+#include <unistd.h>
 
 #include <emscripten/threading.h>
 
@@ -22,8 +29,12 @@
 #include "samsung/html/html_media_element_listener.h"
 #include "samsung/wasm/operation_result.h"
 
-#define INITIAL_DECODE_BUFFER_LEN 1024 * 1024
+#define INITIAL_DECODE_BUFFER_LEN (1024 * 1024)
 #define MAX_SPS_EXTRA_SIZE 32
+#define MAX_HDR_METADATA_SEI_SIZE kMaxHdrMetadataSeiSize
+static_assert(kAv1HdrMetadataMaxSize <= MAX_HDR_METADATA_SEI_SIZE, "room for AV1 HDR metadata OBUs");
+// Synced with MAX_VIDEO_REASSEMBLED_FRAME_SIZE (32 MiB) in VideoDepacketizer.c plus IDR header headroom
+#define MAX_DECODE_BUFFER_LEN (32 * 1024 * 1024 + MAX_SPS_EXTRA_SIZE + MAX_HDR_METADATA_SEI_SIZE)
 
 using std::chrono_literals::operator""s;
 using std::chrono_literals::operator""ms;
@@ -82,6 +93,21 @@ static constexpr std::chrono::microseconds kMaximumPacingSpinWindow(300);
 static constexpr double kPacingSpinWindowAlpha = 0.25;
 static constexpr uint32_t kSampleRate = 48000;
 
+// samsung::wasm::OperationResult values returned by AppendPacket on Tizen EMSS
+static constexpr int kAppendResultInvalidFramerate = 24;
+static constexpr int kAppendResultInvalidResolution = 25;
+static constexpr int kAppendResultBufferFull = 29;
+static constexpr int kAppendResultInvalidVideoParameters = 36;
+static constexpr uint32_t kAppendBufferFullMinRetryMs = 16;
+static constexpr uint64_t kRejectedModeTimeoutMs = 3000;
+static constexpr uint32_t kRejectedModeMinFailures = 3;
+
+static bool IsRejectedModeResult(int result) {
+  return result == kAppendResultInvalidFramerate ||
+         result == kAppendResultInvalidResolution ||
+         result == kAppendResultInvalidVideoParameters;
+}
+
 static uint32_t s_VideoFormat = 0;
 static uint32_t s_Width = 0;
 static uint32_t s_Height = 0;
@@ -110,10 +136,22 @@ static bool s_HasLastFrameTiming = false;
 static bool s_hasFirstFrame = false;
 static bool s_HasSubmittedVideoConfig = false;
 static bool s_FramePacingEnabled = false;
+static bool s_HdrMetadataEnabled = false;
+static bool s_OversizedFrameLogged = false;
+static bool s_HevcHdrMetadataLogged = false;
+static unsigned s_Av1HdrMetadataLogged = 0;
 
 static uint64_t total_bytes = 0;
 static int m_LastFrameNumber = 0;
 static bool s_HasLastFrameNumber = false;
+static uint32_t s_FramesDiscardedWhileClosed = 0;
+static uint32_t s_LastClientDroppedFrames = 0;
+
+static uint64_t s_LastAppendSuccessMs = 0;
+static uint64_t s_VideoTrackOpenMs = 0; // Guarded by s_VideoStatsMutex (no 64-bit atomics on Emscripten 1.39)
+static uint32_t s_RejectedModeFailures = 0;
+static bool s_AnyAppendSucceeded = false;
+static std::atomic<bool> s_TerminatingStream{false};
 
 static std::string s_StatString = "";
 
@@ -123,6 +161,38 @@ static VIDEO_STATS m_ActiveWndVideoStats;
 static VIDEO_STATS m_LastWndVideoStats;
 static VIDEO_STATS m_GlobalVideoStats;
 static std::mutex s_VideoStatsMutex;
+
+static const char* VideoCodecName(int videoFormat) {
+  if (videoFormat & VIDEO_FORMAT_MASK_AV1) {
+    return "AV1";
+  }
+  if (videoFormat & VIDEO_FORMAT_MASK_H265) {
+    return "HEVC";
+  }
+  return "H264";
+}
+
+// Notify the front end when the host provided a fallback codec or 8-bit SDR instead of the selected format.
+static void ReportVideoFormatFallback(int requestedFormat, int videoFormat, bool hdrMode) {
+  if (requestedFormat == 0) {
+    return;
+  }
+  const char* requestedCodec = VideoCodecName(requestedFormat);
+  const char* negotiatedCodec = VideoCodecName(videoFormat);
+  if (strcmp(requestedCodec, negotiatedCodec) != 0) {
+    MoonlightInstance::ClLogMessage("The host provided %s instead of the selected %s codec\n", negotiatedCodec, requestedCodec);
+    PostToJs(std::string("CodecFallbackMsg: ") + negotiatedCodec);
+  }
+  if ((requestedFormat & VIDEO_FORMAT_MASK_10BIT) != 0 && (videoFormat & VIDEO_FORMAT_MASK_10BIT) == 0) {
+    if (hdrMode) {
+      MoonlightInstance::ClLogMessage("The host provided an 8-bit stream instead of the selected 10-bit HDR stream\n");
+      PostToJs(std::string("CodecFallbackMsg: SDR"));
+    } else {
+      MoonlightInstance::ClLogMessage("The host provided an 8-bit stream instead of the selected 10-bit SDR stream\n");
+      PostToJs(std::string("CodecFallbackMsg: SDR8"));
+    }
+  }
+}
 
 MoonlightInstance::SourceListener::SourceListener(
   MoonlightInstance* instance,
@@ -158,6 +228,40 @@ void MoonlightInstance::SourceListener::OnSourceClosed() {
     }
     m_Instance->m_InitialSourceCloseLatch.Succeed();
   });
+}
+
+void MoonlightInstance::SourceListener::OnPipelineError(
+  samsung::wasm::MediaPipelineError error,
+  const char* message
+) {
+  const std::string line = FormatPlayerErrorLog(
+    "EMSS::OnPipelineError",
+    static_cast<int>(error),
+    MediaPipelineErrorName(static_cast<int>(error)),
+    message,
+    m_Instance->m_Running.load()
+  );
+  m_Instance->m_MediaOperationEpoch.RunIfActive(m_MediaContext, [&line] {
+    ClLogMessage("%s", line.c_str());
+  });
+}
+
+MoonlightInstance::MediaElementListener::MediaElementListener(
+  MoonlightInstance* instance
+) : m_Instance(instance) {}
+
+void MoonlightInstance::MediaElementListener::OnError(
+  samsung::html::MediaError error,
+  const char* message
+) {
+  const int code = static_cast<int>(error);
+  ClLogMessage("%s", FormatPlayerErrorLog(
+    "HTMLMediaElement::OnError",
+    code,
+    MediaElementErrorName(code),
+    message,
+    m_Instance->m_Running.load()
+  ).c_str());
 }
 
 MoonlightInstance::AudioTrackListener::AudioTrackListener(
@@ -246,6 +350,10 @@ void MoonlightInstance::VideoTrackListener::OnTrackOpen() {
     );
     ClLogMessage("%s\n", message.c_str());
     {
+      std::lock_guard<std::mutex> statsLock(s_VideoStatsMutex);
+      s_VideoTrackOpenMs = LiGetMillis();
+    }
+    {
       std::lock_guard<std::mutex> lock(m_Instance->m_Mutex);
       m_Instance->m_VideoStarted = true;
     }
@@ -271,6 +379,14 @@ void MoonlightInstance::VideoTrackListener::OnTrackClosed(
         m_Instance->m_VideoStarted = false;
       }
       m_Instance->m_VideoTrackOpenLatch.Fail();
+      if (reason == EmssTrackCloseReason::kSourceError && !m_Instance->m_ConnectionCancelled.load()) {
+        ClLogMessage("The video player of the TV failed during the stream\n");
+        if (m_Instance->m_Running.load()) {
+          m_Instance->StopConnection(ERROR_VIDEO_PLAYER_FAILED);
+        } else {
+          m_Instance->m_VideoSourceFailed.store(true);
+        }
+      }
     });
 }
 
@@ -287,6 +403,20 @@ void MoonlightInstance::VideoTrackListener::OnSessionIdChanged(samsung::wasm::Se
       std::unique_lock<std::mutex> lock(m_Instance->m_Mutex);
       m_Instance->m_VideoSessionId.store(new_session_id);
     });
+}
+
+void MoonlightInstance::OnHostHdrModeChanged(bool enabled) {
+  SS_HDR_METADATA hdrMetadata;
+  if (enabled &&
+      m_HdrMetadataEnabled &&
+      m_VideoStarted.load() &&
+      !m_ConnectionCancelled.load() &&
+      (s_VideoFormat & (VIDEO_FORMAT_MASK_H265 | VIDEO_FORMAT_MASK_AV1)) != 0 &&
+      LiGetHdrMetadata(&hdrMetadata) &&
+      hdrMetadata.maxDisplayLuminance != 0 &&
+      hdrMetadata.displayPrimaries[0].x != 0) {
+    LiRequestIdrFrame();
+  }
 }
 
 void MoonlightInstance::DidChangeFocus(bool got_focus) {
@@ -340,13 +470,15 @@ int MoonlightInstance::StartupVidDecSetup(int videoFormat, int width, int height
   const auto sourceListenerResult =
     instance->m_Source->SetListener(&instance->m_CurrentMediaListeners->source);
   if (!sourceListenerResult) {
-    ClLogMessage("Failed to set EMSS source listener\n");
+    ClLogMessage("%s", FormatPlayerSetupRejectedLog("the listener of the media source",
+      static_cast<int>(sourceListenerResult.operation_result)).c_str());
     return -1;
   }
 
   const auto setSourceResult = instance->m_MediaElement.SetSrc(instance->m_Source.get());
   if (!setSourceResult) {
-    ClLogMessage("Failed to bind EMSS source to media element\n");
+    ClLogMessage("%s", FormatPlayerSetupRejectedLog("the media source of the media element",
+      static_cast<int>(setSourceResult.operation_result)).c_str());
     return -1;
   }
   if (!instance->WaitForMediaStage("initial source close", instance->m_InitialSourceCloseLatch)) {
@@ -386,73 +518,90 @@ int MoonlightInstance::StartupVidDecSetup(int videoFormat, int width, int height
       }
     );
     if (!add_track_result) {
-      ClLogMessage("Failed to add EMSS audio track\n");
+      ClLogMessage("Failed to add EMSS audio track (error %d)\n",
+        static_cast<int>(add_track_result.operation_result));
       return -1;
     }
     instance->m_AudioTrack = std::move(*add_track_result);
     const auto audioListenerResult =
       instance->m_AudioTrack.SetListener(&instance->m_CurrentMediaListeners->audio);
     if (!audioListenerResult) {
-      ClLogMessage("Failed to set EMSS audio track listener\n");
+      ClLogMessage("%s", FormatPlayerSetupRejectedLog("the listener of the audio track",
+        static_cast<int>(audioListenerResult.operation_result)).c_str());
       return -1;
     }
   }
 
   {
-    const char *mimetype = "video/mp4"; // MIME-type: Video MP4 Container
+    const bool needsLevel52 = ExceedsHevcAv1Level51(width, height, redrawRate);
+    std::vector<std::pair<const char*, const char*>> videoProfiles;
     if (videoFormat & VIDEO_FORMAT_H264) {
-      mimetype = "video/mp4; codecs=\"avc1.64002A\""; // Video codec: H.264 High Level Profile 4.2
-      /* NOTE: Depending on the capabilities of the TV, it may support higher-level codec profiles, such as:
-      5.1 (avc1.640033); */
-      ClLogMessage("Video codec profile selected: H.264 High Level Profile 4.2\n");
+      if (ExceedsH264Level42(width, height, redrawRate)) {
+        videoProfiles.push_back({"video/mp4; codecs=\"avc1.640033\"", "H.264 High Level Profile 5.1"});
+      }
+      videoProfiles.push_back({"video/mp4; codecs=\"avc1.64002A\"", "H.264 High Level Profile 4.2"});
     } else if (videoFormat & VIDEO_FORMAT_H265) {
-      mimetype = "video/mp4; codecs=\"hev1.1.6.L153.B0\""; // Video Codec: HEVC Main Level Profile 5.1
-      /* NOTE: Depending on the capabilities of the TV, it may support higher-level codec profiles, such as:
-      5.2 (hev1.1.6.L156.B0); */
-      ClLogMessage("Video codec profile selected: HEVC Main Level Profile 5.1\n");
+      if (needsLevel52) {
+        videoProfiles.push_back({"video/mp4; codecs=\"hev1.1.6.L156.B0\"", "HEVC Main Level Profile 5.2"});
+      }
+      videoProfiles.push_back({"video/mp4; codecs=\"hev1.1.6.L153.B0\"", "HEVC Main Level Profile 5.1"});
     } else if (videoFormat & VIDEO_FORMAT_H265_MAIN10) {
-      mimetype = "video/mp4; codecs=\"hev1.2.4.L153.B0\""; // Video Codec: HEVC Main10 Level Profile 5.1
-      /* NOTE: Depending on the capabilities of the TV, it may support higher-level codec profiles, such as:
-      5.2 (hev1.2.4.L156.B0); */
-      ClLogMessage("Video codec profile selected: HEVC Main10 Level Profile 5.1\n");
+      if (needsLevel52) {
+        videoProfiles.push_back({"video/mp4; codecs=\"hev1.2.4.L156.B0\"", "HEVC Main10 Level Profile 5.2"});
+      }
+      videoProfiles.push_back({"video/mp4; codecs=\"hev1.2.4.L153.B0\"", "HEVC Main10 Level Profile 5.1"});
     } else if (videoFormat & VIDEO_FORMAT_AV1_MAIN8) {
-      mimetype = "video/mp4; codecs=\"av01.0.13M.08\""; // Video Codec: AV1 Main Level Profile 5.1
-      /* NOTE: Depending on the capabilities of the TV, it may support higher-level codec profiles, such as:
-      5.2 (av01.0.14M.08); */
-      ClLogMessage("Video codec profile selected: AV1 Main Level Profile 5.1\n");
+      if (needsLevel52) {
+        videoProfiles.push_back({"video/mp4; codecs=\"av01.0.14M.08\"", "AV1 Main Level Profile 5.2"});
+      }
+      videoProfiles.push_back({"video/mp4; codecs=\"av01.0.13M.08\"", "AV1 Main Level Profile 5.1"});
     } else if (videoFormat & VIDEO_FORMAT_AV1_MAIN10) {
-      mimetype = "video/mp4; codecs=\"av01.0.13M.10\""; // Video Codec: AV1 Main10 Level Profile 5.1
-      /* NOTE: Depending on the capabilities of the TV, it may support higher-level codec profiles, such as:
-      5.2 (av01.0.14M.10); */
-      ClLogMessage("Video codec profile selected: AV1 Main10 Level Profile 5.1\n");
+      if (needsLevel52) {
+        videoProfiles.push_back({"video/mp4; codecs=\"av01.0.14M.10\"", "AV1 Main10 Level Profile 5.2"});
+      }
+      videoProfiles.push_back({"video/mp4; codecs=\"av01.0.13M.10\"", "AV1 Main10 Level Profile 5.1"});
     } else {
       ClLogMessage("Failed to select video codec profile (videoFormat=0x%x)\n", videoFormat);
       return -1;
     }
 
-    ClLogMessage("Using mimeType %s\n", mimetype);
-    auto add_track_result = instance->m_Source->AddTrack(
-      samsung::wasm::ElementaryVideoTrackConfig {
-        mimetype, // MIME-type: Selected Video Format
-        {}, // Extradata: Empty
-        samsung::wasm::DecodingMode::kHardware, // Decoding mode: Hardware
-        static_cast<uint32_t>(width), // Video resolution: Width
-        static_cast<uint32_t>(height), // Video resolution: Height
-        static_cast<uint32_t>(redrawRate), // Framerate: Numerator
-        1, // Framerate: Denominator
+    bool videoTrackAdded = false;
+    for (const auto& videoProfile : videoProfiles) {
+      ClLogMessage("Video codec profile selected: %s\n", videoProfile.second);
+      ClLogMessage("Using mimeType %s\n", videoProfile.first);
+      auto add_track_result = instance->m_Source->AddTrack(
+        samsung::wasm::ElementaryVideoTrackConfig {
+          videoProfile.first, // MIME-type: Selected Video Format
+          {}, // Extradata: Empty
+          samsung::wasm::DecodingMode::kHardware, // Decoding mode: Hardware
+          static_cast<uint32_t>(width), // Video resolution: Width
+          static_cast<uint32_t>(height), // Video resolution: Height
+          static_cast<uint32_t>(redrawRate), // Framerate: Numerator
+          1, // Framerate: Denominator
+        }
+      );
+      if (add_track_result) {
+        instance->m_VideoTrack = std::move(*add_track_result);
+        const auto videoListenerResult =
+          instance->m_VideoTrack.SetListener(&instance->m_CurrentMediaListeners->video);
+        if (!videoListenerResult) {
+          ClLogMessage("%s", FormatPlayerSetupRejectedLog("the listener of the video track",
+            static_cast<int>(videoListenerResult.operation_result)).c_str());
+          return -1;
+        }
+        videoTrackAdded = true;
+        break;
       }
-    );
-    if (!add_track_result) {
-      // Fail now, because a track that was never added will never open
-      ClLogMessage("The TV rejected the video track (%s, %dx%d at %d FPS)\n", mimetype, width, height, redrawRate);
-      return ERROR_VIDEO_SETUP_FAILED;
+      const int err = static_cast<int>(add_track_result.operation_result);
+      ClLogMessage("The TV rejected video profile %s (%dx%d at %d FPS, error %d)\n",
+        videoProfile.first, width, height, redrawRate, err);
     }
-    instance->m_VideoTrack = std::move(*add_track_result);
-    const auto videoListenerResult =
-      instance->m_VideoTrack.SetListener(&instance->m_CurrentMediaListeners->video);
-    if (!videoListenerResult) {
-      ClLogMessage("Failed to set EMSS video track listener\n");
-      return -1;
+    if (!videoTrackAdded) {
+      if (!instance->m_ConnectionCancelled.load()) {
+        PostToJs(FormatVideoTrackRejectedMessage(videoFormat, width, height, redrawRate));
+      }
+      ClLogMessage("The TV rejected the video track (%dx%d at %d FPS)\n", width, height, redrawRate);
+      return ERROR_VIDEO_SETUP_FAILED;
     }
   }
 
@@ -461,13 +610,14 @@ int MoonlightInstance::StartupVidDecSetup(int videoFormat, int width, int height
     [instance, mediaContext](EmssOperationResult result) {
       instance->m_MediaOperationEpoch.RunIfActive(mediaContext, [instance, result] {
         if (result != EmssOperationResult::kSuccess) {
-          ClLogMessage("EMSS source open callback failed\n");
+          ClLogMessage("EMSS source open callback failed (error %d)\n", static_cast<int>(result));
           instance->m_SourceOpenLatch.Fail();
         }
       });
     });
   if (!openResult) {
-    ClLogMessage("Failed to start EMSS source open\n");
+    ClLogMessage("Failed to start EMSS source open (error %d)\n",
+      static_cast<int>(openResult.operation_result));
     instance->m_SourceOpenLatch.Fail();
     return -1;
   }
@@ -479,12 +629,13 @@ int MoonlightInstance::StartupVidDecSetup(int videoFormat, int width, int height
     [instance, mediaContext](EmssOperationResult result) {
       instance->m_MediaOperationEpoch.RunIfActive(mediaContext, [instance, result] {
         if (result != EmssOperationResult::kSuccess) {
-          ClLogMessage("Media element play callback reported failure\n");
+          ClLogMessage("Media element play callback reported failure (error %d)\n", static_cast<int>(result));
         }
       });
     });
   if (!playResult) {
-    ClLogMessage("Failed to start media element playback\n");
+    ClLogMessage("Failed to start media element playback (error %d)\n",
+      static_cast<int>(playResult.operation_result));
     return -1;
   }
   // Some Tizen 9 TVs open both EMSS tracks but never complete Play's callback.
@@ -501,6 +652,9 @@ int MoonlightInstance::StartupVidDecSetup(int videoFormat, int width, int height
 
 int MoonlightInstance::VidDecSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags) {
   ClLogMessage("Video decoding setup has started.\n");
+
+  // Tell the user if the host negotiated a fallback codec or dropped 10-bit before trying to add the TV video track
+  ReportVideoFormatFallback(g_Instance->m_RequestedVideoFormat, videoFormat, g_Instance->m_HdrModeEnabled);
 
   // Resize the decode buffer based on initial decode buffer length
   s_DecodeBuffer.resize(INITIAL_DECODE_BUFFER_LEN);
@@ -535,12 +689,24 @@ int MoonlightInstance::VidDecSetup(int videoFormat, int width, int height, int r
   s_LastFrameCallbackMs = 0;
   m_LastFrameNumber = 0;
   total_bytes = 0;
+  s_FramesDiscardedWhileClosed = 0;
+  s_LastClientDroppedFrames = LiGetClientDroppedVideoFrames();
+  s_OversizedFrameLogged = false;
+  s_HevcHdrMetadataLogged = false;
+  s_Av1HdrMetadataLogged = 0;
+  s_LastAppendSuccessMs = 0;
+  s_RejectedModeFailures = 0;
+  s_AnyAppendSucceeded = false;
+  s_TerminatingStream.store(false);
+  g_Instance->m_VideoSourceFailed.store(false);
 
-  // Set the frame pacing flag based on instance configuration
+  // Set the frame pacing and HDR metadata flags based on instance configuration
   s_FramePacingEnabled = g_Instance->m_FramePacingEnabled;
+  s_HdrMetadataEnabled = g_Instance->m_HdrMetadataEnabled;
 
   {
     std::lock_guard<std::mutex> statsLock(s_VideoStatsMutex);
+    s_VideoTrackOpenMs = 0;
 
     // Preallocate and clear the performance stats string.
     s_StatString.assign(1000, '\0');
@@ -582,27 +748,119 @@ void MoonlightInstance::VidDecCleanup(void) {
 }
 
 int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
-  if (!g_Instance->m_VideoStarted.load() || g_Instance->m_ConnectionCancelled.load()) {
+  if (g_Instance->m_ConnectionCancelled.load()) {
     return DR_OK;
+  }
+
+  // Frames arriving while the TV video track is closed (e.g. app hidden) are not network drops
+  if (!g_Instance->m_VideoStarted.load()) {
+    if (g_Instance->m_VideoSourceFailed.exchange(false)) {
+      s_TerminatingStream.store(true);
+      LiTerminateConnectionAsync(ERROR_VIDEO_PLAYER_FAILED);
+    }
+    if (s_HasLastFrameNumber) {
+      std::lock_guard<std::mutex> statsLock(s_VideoStatsMutex);
+      if (decodeUnit->frameNumber > m_LastFrameNumber) {
+        s_FramesDiscardedWhileClosed += static_cast<uint32_t>(decodeUnit->frameNumber - m_LastFrameNumber);
+      }
+      m_LastFrameNumber = decodeUnit->frameNumber;
+      s_LastClientDroppedFrames = LiGetClientDroppedVideoFrames();
+    }
+    return DR_OK;
+  }
+  if (s_TerminatingStream.load()) {
+    return DR_OK;
+  }
+  uint32_t discardedWhileClosed = 0;
+  {
+    std::lock_guard<std::mutex> statsLock(s_VideoStatsMutex);
+    discardedWhileClosed = s_FramesDiscardedWhileClosed;
+    s_FramesDiscardedWhileClosed = 0;
+  }
+  if (discardedWhileClosed != 0) {
+    ClLogMessage("Discarded %u frames while the video track was closed\n", discardedWhileClosed);
   }
 
   const uint64_t callbackTimeMs = LiGetMillis();
   const auto assemblyStart = std::chrono::steady_clock::now();
-  unsigned int totalLength = decodeUnit->fullLength;
+
+  // Optional HDR10 static metadata injection into HEVC/AV1 keyframes when enabled and provided by host
+  SS_HDR_METADATA hdrMetadata;
+  const bool hevcStream = (s_VideoFormat & VIDEO_FORMAT_MASK_H265) != 0;
+  const bool av1Stream = (s_VideoFormat & VIDEO_FORMAT_MASK_AV1) != 0;
+  bool insertHdrMetadata = s_HdrMetadataEnabled &&
+    decodeUnit->frameType == FRAME_TYPE_IDR &&
+    (hevcStream || av1Stream) &&
+    LiGetHdrMetadata(&hdrMetadata) &&
+    hdrMetadata.maxDisplayLuminance != 0 &&
+    hdrMetadata.displayPrimaries[0].x != 0;
+
+  uint64_t requiredLength = static_cast<uint64_t>(decodeUnit->fullLength);
   if (decodeUnit->frameType == FRAME_TYPE_IDR) {
-    totalLength += MAX_SPS_EXTRA_SIZE;
+    requiredLength += MAX_SPS_EXTRA_SIZE + MAX_HDR_METADATA_SEI_SIZE;
+  }
+  if (requiredLength > MAX_DECODE_BUFFER_LEN) {
+    if (!s_OversizedFrameLogged) {
+      s_OversizedFrameLogged = true;
+      ClLogMessage("Dropped a video frame of %u bytes, more than the decode buffer takes (%u bytes)\n",
+        static_cast<unsigned>(decodeUnit->fullLength), static_cast<unsigned>(MAX_DECODE_BUFFER_LEN));
+    }
+    return DR_NEED_IDR;
   }
 
+  const unsigned int totalLength = static_cast<unsigned int>(requiredLength);
   if (totalLength > s_DecodeBuffer.size()) {
+    if (totalLength > s_DecodeBuffer.capacity()) {
+      const size_t reserveSize = CalculateDecodeBufferReserve(
+        s_DecodeBuffer.capacity(), totalLength, MAX_DECODE_BUFFER_LEN);
+      if (reserveSize == 0) {
+        return DR_NEED_IDR;
+      }
+      s_DecodeBuffer.reserve(reserveSize);
+    }
     s_DecodeBuffer.resize(totalLength);
   }
 
   PLENTRY entry = decodeUnit->bufferList;
   unsigned int offset = 0;
   while (entry != NULL) {
+    if (insertHdrMetadata && hevcStream && entry->bufferType == BUFFER_TYPE_PICDATA) {
+      const size_t seiBytes = WriteHevcHdrMetadataSei(
+        &s_DecodeBuffer[offset], hdrMetadata, s_DecodeBuffer.size() - offset);
+      offset += static_cast<unsigned int>(seiBytes);
+      insertHdrMetadata = false;
+      if (seiBytes > 0 && !s_HevcHdrMetadataLogged) {
+        s_HevcHdrMetadataLogged = true;
+        ClLogMessage("HDR static metadata: inserted into HEVC keyframes (peak %u nits, MaxCLL %u, MaxFALL %u)\n",
+          hdrMetadata.maxDisplayLuminance, hdrMetadata.maxContentLightLevel,
+          hdrMetadata.maxFrameAverageLightLevel);
+      }
+    }
+    if (static_cast<size_t>(entry->length) > s_DecodeBuffer.size() - offset) {
+      return DR_NEED_IDR;
+    }
     memcpy(&s_DecodeBuffer[offset], entry->data, entry->length);
     offset += entry->length;
     entry = entry->next;
+  }
+
+  if (insertHdrMetadata && av1Stream && (s_DecodeBuffer.size() - offset) >= kAv1HdrMetadataMaxSize) {
+    size_t length = offset;
+    const Av1HdrMetadataResult result = InsertAv1HdrMetadata(s_DecodeBuffer.data(), length, hdrMetadata);
+    offset = static_cast<unsigned int>(length);
+    const unsigned resultBit = 1u << static_cast<unsigned>(result);
+    if ((s_Av1HdrMetadataLogged & resultBit) == 0) {
+      s_Av1HdrMetadataLogged |= resultBit;
+      if (result == Av1HdrMetadataResult::kInserted) {
+        ClLogMessage("HDR static metadata: inserted into AV1 keyframes (peak %u nits, MaxCLL %u, MaxFALL %u)\n",
+          hdrMetadata.maxDisplayLuminance, hdrMetadata.maxContentLightLevel,
+          hdrMetadata.maxFrameAverageLightLevel);
+      } else if (result == Av1HdrMetadataResult::kAlreadyPresent) {
+        ClLogMessage("HDR static metadata: the host already sends it in AV1 keyframes, nothing added\n");
+      } else {
+        ClLogMessage("HDR static metadata: an AV1 keyframe without a readable sequence header, nothing added\n");
+      }
+    }
   }
   const auto assemblyEnd = std::chrono::steady_clock::now();
 
@@ -702,9 +960,13 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
     );
   }
   s_LastFrameCallbackMs = callbackTimeMs;
+  const uint32_t clientDropsTotal = LiGetClientDroppedVideoFrames();
+  const uint32_t newClientDrops = clientDropsTotal - s_LastClientDroppedFrames;
+  s_LastClientDroppedFrames = clientDropsTotal;
   if (s_HasLastFrameNumber && decodeUnit->frameNumber > m_LastFrameNumber + 1) {
-    const uint32_t droppedFrames = decodeUnit->frameNumber - (m_LastFrameNumber + 1);
-    m_ActiveWndVideoStats.networkDroppedFrames += droppedFrames;
+    const uint32_t droppedFrames = static_cast<uint32_t>(decodeUnit->frameNumber - (m_LastFrameNumber + 1));
+    const uint32_t networkDrops = droppedFrames > newClientDrops ? droppedFrames - newClientDrops : 0;
+    m_ActiveWndVideoStats.networkDroppedFrames += networkDrops;
     m_ActiveWndVideoStats.totalFrames += droppedFrames;
   }
   m_LastFrameNumber = decodeUnit->frameNumber;
@@ -762,8 +1024,13 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
     g_Instance->m_VideoSessionId.load() // session identifier
   };
 
+  // Release s_VideoStatsMutex before AppendPacket and any buffer-full retry wait so OnTrackOpen (which locks
+  // s_VideoStatsMutex under m_MediaOperationEpoch) cannot AB-BA deadlock and TogglePerformanceStats() does not stall.
+  statsLock.unlock();
+
   const auto submitStart = std::chrono::steady_clock::now();
   auto submitEnd = submitStart;
+  int appendResultCode = static_cast<int>(samsung::wasm::OperationResult::kSuccess);
   const PacingCommitOutcome pacingCommitOutcome = AppendAndCommitPacingState(
     g_Instance->m_ConnectionCancelled,
     [&] {
@@ -775,14 +1042,31 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
           static_cast<int>(g_Instance->m_VideoSessionId.load())
         );
       }
-      const auto appendResult = g_Instance->m_VideoTrack.AppendPacket(pkt);
+      auto appendResult = g_Instance->m_VideoTrack.AppendPacket(pkt);
+      appendResultCode = static_cast<int>(appendResult.operation_result);
+      // Retry when the TV player's input buffer is transiently full instead of resetting the pipeline immediately
+      if (appendResultCode == kAppendResultBufferFull) {
+        const uint32_t retryBudgetMs = std::min<uint32_t>(
+          50u,
+          std::max<uint32_t>(kAppendBufferFullMinRetryMs, 1000u / std::max<uint32_t>(1u, s_Framerate))
+        );
+        const uint64_t deadline = LiGetMillis() + retryBudgetMs;
+        while (appendResultCode == kAppendResultBufferFull &&
+               g_Instance->m_VideoStarted.load() &&
+               !g_Instance->m_ConnectionCancelled.load() &&
+               LiGetMillis() < deadline) {
+          usleep(1000);
+          appendResult = g_Instance->m_VideoTrack.AppendPacket(pkt);
+          appendResultCode = static_cast<int>(appendResult.operation_result);
+        }
+      }
       submitEnd = std::chrono::steady_clock::now();
       if (decodeUnit->frameType == FRAME_TYPE_IDR) {
         ClLogMessage(
           "VideoRenderer IDR append returned frame=%d success=%d result=%d durationUs=%llu\n",
           decodeUnit->frameNumber,
           static_cast<bool>(appendResult) ? 1 : 0,
-          static_cast<int>(appendResult.operation_result),
+          appendResultCode,
           static_cast<unsigned long long>(
             std::chrono::duration_cast<std::chrono::microseconds>(
               submitEnd - submitStart
@@ -793,6 +1077,7 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
       return static_cast<bool>(appendResult);
     },
     [&] {
+      std::lock_guard<std::mutex> commitLock(s_VideoStatsMutex);
       s_TimestampState = candidateTimestampState;
       s_AdaptiveSpinWindow = candidateAdaptiveSpinWindow;
       s_PlayoutAnchor = candidatePlayoutAnchor;
@@ -805,6 +1090,9 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
       if (includeVideoConfig) {
         s_HasSubmittedVideoConfig = true;
       }
+      s_LastAppendSuccessMs = LiGetMillis();
+      s_RejectedModeFailures = 0;
+      s_AnyAppendSucceeded = true;
       m_ActiveWndVideoStats.submittedFrames++;
       const uint64_t submitTimeUs = std::chrono::duration_cast<std::chrono::microseconds>(
         submitEnd - submitStart
@@ -813,8 +1101,24 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
       m_ActiveWndVideoStats.maxSubmitTimeUs = MAX(m_ActiveWndVideoStats.maxSubmitTimeUs, submitTimeUs);
     }
   );
+  statsLock.lock();
   if (pacingCommitOutcome == PacingCommitOutcome::AppendFailed) {
-    ClLogMessage("Append video packet failed\n");
+    ClLogMessage("Append video packet failed (error %d)\n", appendResultCode);
+    if (IsRejectedModeResult(appendResultCode)) {
+      s_RejectedModeFailures++;
+      const uint64_t nowMs = LiGetMillis();
+      const uint64_t lastProgressMs = std::max(s_LastAppendSuccessMs, s_VideoTrackOpenMs);
+      if (s_RejectedModeFailures >= kRejectedModeMinFailures &&
+          nowMs >= lastProgressMs &&
+          nowMs - lastProgressMs >= kRejectedModeTimeoutMs) {
+        ClLogMessage("The video player of the TV keeps rejecting the stream (error %d), ending it\n", appendResultCode);
+        s_TerminatingStream.store(true);
+        const int terminateCode = s_AnyAppendSucceeded ? ERROR_VIDEO_PLAYER_FAILED : ERROR_VIDEO_SETUP_FAILED;
+        statsLock.unlock();
+        LiTerminateConnectionAsync(terminateCode);
+        return DR_OK;
+      }
+    }
     return DR_NEED_IDR;
   }
   if (pacingCommitOutcome == PacingCommitOutcome::Cancelled) {
@@ -1104,5 +1408,5 @@ DECODER_RENDERER_CALLBACKS MoonlightInstance::s_DrCallbacks = {
   .setup = MoonlightInstance::VidDecSetup,
   .cleanup = MoonlightInstance::VidDecCleanup,
   .submitDecodeUnit = MoonlightInstance::VidDecSubmitDecodeUnit,
-  .capabilities = CAPABILITY_SLICES_PER_FRAME(4),
+  .capabilities = CAPABILITY_SLICES_PER_FRAME(1),
 };
