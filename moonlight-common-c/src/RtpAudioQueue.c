@@ -55,7 +55,6 @@ void RtpaInitializeQueue(PRTP_AUDIO_QUEUE queue) {
     // works correctly. This is possible because the data and FEC shard count is
     // constant and known in advance.
     const unsigned char parity[] = { 0x77, 0x40, 0x38, 0x0e, 0xc7, 0xa7, 0x0d, 0x6c };
-    memcpy(&queue->rs->m[16], parity, sizeof(parity));
     memcpy(queue->rs->parity, parity, sizeof(parity));
 }
 
@@ -203,7 +202,7 @@ static PRTPA_FEC_BLOCK getFecBlockForRtpPacket(PRTP_AUDIO_QUEUE queue, PRTP_PACK
     validateFecBlockState(queue);
 
     if (packet->packetType == RTP_PAYLOAD_TYPE_AUDIO) {
-        if (length < sizeof(RTP_PACKET)) {
+        if (length <= sizeof(RTP_PACKET)) {
             queue->stats.packetCountAudioInvalid++;
             Limelog("RTP audio data packet too small: %u\n", length);
             LC_ASSERT_VT(false);
@@ -239,7 +238,7 @@ static PRTPA_FEC_BLOCK getFecBlockForRtpPacket(PRTP_AUDIO_QUEUE queue, PRTP_PACK
     else if (packet->packetType == RTP_PAYLOAD_TYPE_FEC) {
         PAUDIO_FEC_HEADER fecHeader = (PAUDIO_FEC_HEADER)(packet + 1);
 
-        if (length < sizeof(RTP_PACKET) + sizeof(AUDIO_FEC_HEADER)) {
+        if (length <= sizeof(RTP_PACKET) + sizeof(AUDIO_FEC_HEADER)) {
             queue->stats.packetCountFecInvalid++;
             Limelog("RTP audio FEC packet too small: %u\n", length);
             LC_ASSERT_VT(false);

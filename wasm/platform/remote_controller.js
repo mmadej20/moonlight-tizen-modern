@@ -61,21 +61,24 @@ function remoteControllerHandler(e) {
       Navigation.switch();
       break;
     case tvKey.KEY_RED:
-      // Terminate the connection
+      // Terminate the connection (or cancel a pending silent retry before native stream starts)
       if (isInGame === true) {
+        if (typeof cancelPendingStreamRetry === 'function' && cancelPendingStreamRetry()) {
+          break;
+        }
         Module.stopStream();
       }
       break;
     case tvKey.KEY_YELLOW:
-      // Toggle performance stats overlay
-      if (isInGame === true) {
+      // Toggle performance stats overlay (ignored while launch or silent retry is still pending)
+      if (isInGame === true && !(typeof isStreamStartPending === 'function' && isStreamStartPending())) {
         Module.toggleStats();
       }
       break;
     case tvKey.KEY_GREEN:
     case tvKey.KEY_INFO:
-      // Open or close the stream menu
-      if (isInGame === true) {
+      // Open or close the stream menu (ignored while launch or silent retry is still pending)
+      if (isInGame === true && !(typeof isStreamStartPending === 'function' && isStreamStartPending())) {
         StreamMenu.toggle();
       }
       break;

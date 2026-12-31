@@ -352,6 +352,12 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
   bool sdr10Bit) {
 
+  // Take the per-start options supplied right before StartStream() and reset to defaults
+  const bool videoQos = m_NextVideoQos;
+  const bool audioQos = m_NextAudioQos;
+  m_NextVideoQos = true;
+  m_NextAudioQos = true;
+
   if (!m_ConnectionLifecycle.TryStart()) {
     return MessageResult::Reject(emscripten::val(GS_WRONG_STATE));
   }
@@ -407,6 +413,8 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   PostToJs("Setting the Audio jitter buffer to: " + std::to_string(audioJitterMs) + " ms");
   PostToJs("Setting the Play host audio to: " + std::to_string(playHostAudio));
   PostToJs("Setting the Decrypt host audio to: " + std::to_string(decryptHostAudio));
+  PostToJs("Setting the Prioritize sound on Wi-Fi to: " + std::to_string(audioQos));
+  PostToJs("Setting the Prioritize picture on Wi-Fi to: " + std::to_string(videoQos));
   PostToJs("Setting the Video codec to: " + videoCodec);
   PostToJs("Setting the Video HDR mode to: " + std::to_string(hdrMode));
   PostToJs("Setting the 10-bit SDR mode to: " + std::to_string(sdr10Bit));
@@ -425,6 +433,8 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   m_StreamConfig.bitrate = stoi(bitrate); // kilobits per second
   m_StreamConfig.packetSize = 1392;
   m_StreamConfig.streamingRemotely = STREAM_CFG_AUTO;
+  m_StreamConfig.disableAudioQos = !audioQos;
+  m_StreamConfig.disableVideoQos = !videoQos;
 
   // Initialize the audio backend with default value
   m_AudioBackend = AudioBackend::Emss;
@@ -831,6 +841,17 @@ MessageResult startStream(std::string host, int httpPort, std::string width, std
   speculativeRfi, sdr10Bit);
 }
 
+void MoonlightInstance::SetNextStreamOptions(bool videoQos, bool audioQos) {
+  m_NextVideoQos = videoQos;
+  m_NextAudioQos = audioQos;
+}
+
+void setNextStreamOptions(bool videoQos, bool audioQos) {
+  if (g_Instance) {
+    g_Instance->SetNextStreamOptions(videoQos, audioQos);
+  }
+}
+
 MessageResult stopStream() {
   PostToJs("Stopping the streaming session...");
   return g_Instance->StopStream();
@@ -905,6 +926,7 @@ void PostPromiseMessage(int callbackId, const std::string& type, const std::vect
 EMSCRIPTEN_BINDINGS(handle_message) {
   emscripten::value_object<MessageResult>("MessageResult").field("type", &MessageResult::type).field("ret", &MessageResult::ret);
   emscripten::function("startStream", &startStream);
+  emscripten::function("setNextStreamOptions", &setNextStreamOptions);
   emscripten::function("stopStream", &stopStream);
   emscripten::function("cancelRequest", &cancelRequest);
   emscripten::function("toggleStats", &toggleStats);

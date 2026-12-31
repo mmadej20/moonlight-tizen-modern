@@ -33,11 +33,14 @@ for t in tests/*_tests.cpp tests/*_tests.c; do
   extra=(); libs=(); extra_cflags=()
   case "$name" in
     diagnostic_log_tests)       extra=(wasm/diagnostic_log.cpp) ;;
+    fec_repair_tests)           extra=(moonlight-common-c/reedsolomon/rs.c); extra_cflags=(-Wno-sign-compare) ;;
     http_buffer_tests)          extra=(libgamestream/http_buffer.c) ;;
     http_context_tests)         extra=(libgamestream/http_context.c) ;;
     mkcert_tests)               extra=(libgamestream/mkcert.c); libs=(-lcrypto); extra_cflags=(-Wno-deprecated-declarations) ;;
     pairing_hex_tests)          extra=(libgamestream/hex_utils.c) ;;
     pairing_verification_tests) extra=(libgamestream/pairing.c libgamestream/mkcert.c libgamestream/hex_utils.c libgamestream/http_buffer.c libgamestream/http_context.c); libs=(-lcrypto); extra_cflags=(-Wno-deprecated-declarations -Wno-sign-compare) ;;
+    rtsp_parser_tests)          extra=(moonlight-common-c/src/RtspParser.c); extra_cflags=(-Imoonlight-common-c/src -Wno-sign-compare) ;;
+    sdp_qos_tests)              extra_cflags=(-Imoonlight-common-c/src -Imoonlight-common-c/reedsolomon -Imoonlight-common-c/enet/include -Wno-sign-compare -Wno-unused-function) ;;
   esac
 
   # C sources are compiled separately as C so they can be linked into C++ suites.

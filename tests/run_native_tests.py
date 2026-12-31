@@ -43,6 +43,7 @@ with tempfile.TemporaryDirectory(prefix='moonlight-native-') as output:
         return str(obj)
 
     extra = {
+        'fec_repair_tests': ['moonlight-common-c/reedsolomon/rs.c', '-Wno-sign-compare'],
         'http_context_tests': ['libgamestream/http_context.c'],
         'http_buffer_tests': ['libgamestream/http_buffer.c'],
         'mkcert_tests': ['libgamestream/mkcert.c', '-Wno-deprecated-declarations', '-lcrypto'],
@@ -54,6 +55,8 @@ with tempfile.TemporaryDirectory(prefix='moonlight-native-') as output:
             '-Wno-deprecated-declarations', '-Wno-sign-compare', '-lcrypto'
         ],
         'request_registry_tests': [compile_c('libgamestream/http_context.c')],
+        'rtsp_parser_tests': ['moonlight-common-c/src/RtspParser.c', '-Imoonlight-common-c/src', '-Wno-sign-compare'],
+        'sdp_qos_tests': ['-Imoonlight-common-c/src', '-Imoonlight-common-c/reedsolomon', '-Imoonlight-common-c/enet/include', '-Wno-sign-compare', '-Wno-unused-function'],
         'diagnostic_log_tests': ['wasm/diagnostic_log.cpp'],
         'web_audio_decode_tests': ['-Iopus/include', '-lopus'],
     }

@@ -464,5 +464,11 @@
   "Encoder:": "Encoder:",
   "VRAM:": "VRAM:",
   "10-bit SDR has been disabled due to unsupported H.264 codec.": "10-bit SDR has been disabled due to unsupported H.264 codec.",
-  "H.264 codec does not support 10-bit SDR.": "H.264 codec does not support 10-bit SDR."
+  "H.264 codec does not support 10-bit SDR.": "H.264 codec does not support 10-bit SDR.",
+  "Prioritize sound on Wi-Fi": "Prioritize sound on Wi-Fi",
+  "- On the home network, asks the PC to send the sound with priority (DSCP). Turn it off if only the sound crackles or drops out over Wi-Fi while the picture is clean: some routers handle prioritized sound badly.": "- On the home network, asks the PC to send the sound with priority (DSCP). Turn it off if only the sound crackles or drops out over Wi-Fi while the picture is clean: some routers handle prioritized sound badly.",
+  "Prioritize picture on Wi-Fi": "Prioritize picture on Wi-Fi",
+  "- On the home network, asks the PC to send the picture with priority (DSCP), as before. Turn it off as a test if frames arrive slowly over Wi-Fi at a high bitrate: the PC then sends the picture like any other data. The sound has its own switch, Prioritize sound on Wi-Fi, in the Audio Settings.": "- On the home network, asks the PC to send the picture with priority (DSCP), as before. Turn it off as a test if frames arrive slowly over Wi-Fi at a high bitrate: the PC then sends the picture like any other data. The sound has its own switch, Prioritize sound on Wi-Fi, in the Audio Settings.",
+  "The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.": "The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.",
+  "Waiting for the PC to release the earlier start...": "Waiting for the PC to release the earlier start..."
 }

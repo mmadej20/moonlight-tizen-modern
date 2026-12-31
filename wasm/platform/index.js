@@ -56,6 +56,18 @@ var isGamepadActive = false; // Flag indicating whether the gamepad input is act
 var isClickPrevented = false; // Flag indicating whether the click event should be prevented, initial value is false
 var pageHiddenTimestamp = 0; // Flag indicating the timestamp calculated since the page was hidden, initial value is 0
 var wasStreamStoppedInBackground = false; // Flag indicating whether streaming was stopped while the page was hidden, initial value is false
+var STREAM_RETRY_DELAY_MS = 1500;
+var HOST_START_HOLD_MS = 11000;
+var streamLaunchId = 0;
+var streamLaunchHost = null;
+var streamLaunchAppId = null;
+var streamLaunchAppTitle = '';
+var streamLaunchAnsweredAt = 0;
+var streamControlConnected = false;
+var streamRetried = {};
+var streamRetryTimer = null;
+var streamLaunchPending = false;
+var hostStartHeldUntil = {};
 var resFpsWarning = false; // Flag indicating whether the video resolution and frame rate warning message has shown, initial value is false
 var bitrateWarning = false; // Flag indicating whether the video bitrate warning message has shown, initial value is false
 var audioWarning = false; // Flag indicating whether the audio configuration warning message has shown, initial value is false
@@ -147,6 +159,7 @@ function attachListeners() {
   $('#decryptHostAudioSwitch').on('click', saveDecryptHostAudio);
   $('#volumeBarSwitch').on('click', saveVolumeBar);
   $('#continuousAudioSwitch').on('click', saveContinuousAudio);
+  $('#audioQosSwitch').on('click', saveAudioQos);
   $('.videoCodecMenu li').on('click', saveVideoCodec);
   $('#hdrModeSwitch').on('click', saveHdrMode);
   $('#sdr10BitSwitch').on('click', saveSdr10Bit);
@@ -154,6 +167,7 @@ function attachListeners() {
   $('#gameModeSwitch').on('click', saveGameMode);
   $('.virtualDisplayMenu li').on('click', saveVirtualDisplay);
   $('.scaleFactorMenu li').on('click', saveScaleFactor);
+  $('#videoQosSwitch').on('click', saveVideoQos);
   $('#unlockAllFpsSwitch').on('click', saveUnlockAllFps);
   $('#optimizeBitrateSwitch').on('click', saveOptimizeBitrate);
   $('#disableWarningsSwitch').on('click', saveDisableWarnings);
@@ -3438,6 +3452,9 @@ const StreamMenu = StreamMenuSupport.createMenu({
   mouseEnabled: function() { return $('#mouseEmulationSwitch').prop('checked'); },
   disconnect: function() {
     StreamMenu.close();
+    if (typeof cancelPendingStreamRetry === 'function' && cancelPendingStreamRetry()) {
+      return;
+    }
     Module.stopStream();
   },
   quit: quitFromStreamMenu,
@@ -3547,6 +3564,9 @@ function quitFromStreamMenu() {
     },
     onConfirm: function() {
       StreamMenu.close();
+      if (typeof cancelPendingStreamRetry === 'function' && cancelPendingStreamRetry()) {
+        return;
+      }
       Module.stopStream();
     }
   });
@@ -3683,36 +3703,241 @@ function showLaunchClientWarning($root) {
   snackbarLogLong(displayText);
 }
 
+function sendNextStreamOptions(videoQos, audioQos) {
+  if (typeof Module !== 'undefined' && Module && typeof Module.setNextStreamOptions === 'function') {
+    Module.setNextStreamOptions(!!videoQos, !!audioQos);
+  }
+}
+
+function onControlStreamConnected() {
+  if (isInGame === true) {
+    streamControlConnected = true;
+    streamLaunchAnsweredAt = 0;
+    if (streamLaunchHost && streamLaunchHost.serverUid) {
+      delete hostStartHeldUntil[streamLaunchHost.serverUid];
+    }
+  }
+}
+
+function onStreamTerminatedBeforeLeave(errorCode) {
+  if (!streamControlConnected && streamLaunchAnsweredAt > 0 && streamLaunchHost && streamLaunchHost.serverUid) {
+    if (errorCode !== -300) {
+      hostStartHeldUntil[streamLaunchHost.serverUid] = streamLaunchAnsweredAt + HOST_START_HOLD_MS;
+    }
+  }
+}
+
+function clearStreamRetryTimer() {
+  if (streamRetryTimer !== null) {
+    clearTimeout(streamRetryTimer);
+    streamRetryTimer = null;
+  }
+}
+
+function isStreamStartPending() {
+  return streamRetryTimer !== null || streamLaunchPending === true;
+}
+
+function resetStreamLoadingUi() {
+  if (typeof VolumeControl !== 'undefined' && VolumeControl && typeof VolumeControl.stop === 'function') {
+    VolumeControl.stop();
+  }
+  if (typeof LagWatch !== 'undefined' && LagWatch && typeof LagWatch.stop === 'function') {
+    LagWatch.stop();
+  }
+  if (typeof hideVolumeBar === 'function') {
+    hideVolumeBar();
+  }
+  $('#connection-warnings, #performance-stats').css('display', 'none');
+  $('#listener').removeClass('fullscreen');
+  $('#loadingSpinner').css('display', 'none');
+  $('#loadingSpinnerMessage').text('');
+  $('body').css('background', '');
+  $('#wasm_module').css('display', 'none');
+}
+
+function cancelPendingStreamRetry(stayInCurrentView) {
+  if (streamRetryTimer === null && !streamLaunchPending) {
+    return false;
+  }
+  clearStreamRetryTimer();
+  streamLaunchPending = false;
+  streamLaunchId++;
+  isInGame = false;
+  if (typeof stopAudioScheduler === 'function') {
+    stopAudioScheduler();
+  }
+  resetStreamLoadingUi();
+  if (!stayInCurrentView) {
+    var host = streamLaunchHost || api;
+    if (host) {
+      showApps(host).then(function() {
+        Navigation.switch();
+        if (!window.isDialogOpen) {
+          Navigation.change(Views.Apps);
+        }
+      }, handleShowAppsNavigationFailure);
+    }
+  }
+  return true;
+}
+
+function endStreamRestart(restartKind, reason) {
+  console.warn('%c[index.js, endStreamRestart]', 'color: green;', 'Warning: Stream restart aborted: ' + reason);
+  clearStreamRetryTimer();
+  streamLaunchPending = false;
+  streamLaunchId++;
+  isInGame = false;
+  if (typeof stopAudioScheduler === 'function') {
+    stopAudioScheduler();
+  }
+  resetStreamLoadingUi();
+  if (restartKind === 'heldStart') {
+    snackbarLogLong('The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.');
+  } else {
+    snackbarLogLong('No video received from host. Check the host PC\'s firewall and port forwarding rules.');
+  }
+  var host = streamLaunchHost || api;
+  if (host) {
+    showApps(host).then(function() {
+      Navigation.switch();
+      if (!window.isDialogOpen) {
+        Navigation.change(Views.Apps);
+      }
+    }, handleShowAppsNavigationFailure);
+  }
+}
+
+function handleRejectedStartRequest(host, launchId, isRestart, restartKind, error) {
+  if (launchId !== streamLaunchId) {
+    return;
+  }
+  streamLaunchPending = false;
+  if (isRestart) {
+    endStreamRestart(restartKind, 'startRequest rejected: ' + error);
+    return;
+  }
+  isInGame = false;
+  if (typeof stopAudioScheduler === 'function') {
+    stopAudioScheduler();
+  }
+  resetStreamLoadingUi();
+  snackbarLogLong('Connection terminated');
+  if (host) {
+    showApps(host).then(function() {
+      Navigation.switch();
+      if (!window.isDialogOpen) {
+        Navigation.change(Views.Apps);
+      }
+    }, handleShowAppsNavigationFailure);
+  }
+}
+
+function retryStreamStart(restartKind) {
+  if (restartKind !== 'noVideo' && restartKind !== 'heldStart') {
+    return false;
+  }
+  if (!streamLaunchHost || streamLaunchAppId == null || streamRetried[restartKind]) {
+    return false;
+  }
+  streamRetried[restartKind] = true;
+  var host = streamLaunchHost;
+  var appID = streamLaunchAppId;
+  var launchId = streamLaunchId;
+  var delayMs = STREAM_RETRY_DELAY_MS;
+  if (restartKind === 'heldStart') {
+    var heldUntil = (host.serverUid && hostStartHeldUntil[host.serverUid]) || 0;
+    var remaining = heldUntil > Date.now() ? (heldUntil - Date.now()) : HOST_START_HOLD_MS;
+    delayMs = Math.max(STREAM_RETRY_DELAY_MS, Math.min(HOST_START_HOLD_MS, remaining));
+  }
+  console.warn('%c[index.js, retryStreamStart]', 'color: green;',
+    'Warning: Retrying stream start (' + restartKind + ') in ' + delayMs + ' ms.');
+  streamLaunchPending = true;
+  isInGame = true;
+  $('#connection-warnings, #performance-stats').text('');
+  $('#wasm_module').css('display', 'none');
+  $('body').css('background', '');
+  $('#loadingSpinner').css('display', 'inline-block');
+  $('#loadingSpinnerMessage').text(restartKind === 'heldStart'
+    ? t('Waiting for the PC to release the earlier start...')
+    : t('Starting %1$s...', streamLaunchAppTitle || host.hostname));
+  clearStreamRetryTimer();
+  streamRetryTimer = setTimeout(function() {
+    streamRetryTimer = null;
+    if (launchId !== streamLaunchId || isInGame !== true) {
+      streamLaunchPending = false;
+      return;
+    }
+    startGame(host, appID, restartKind);
+  }, delayMs);
+  return true;
+}
+
 // Start the given appID. If another app is running, offer to quit it. Otherwise, if the given app is already running, just resume it.
-function startGame(host, appID) {
+function startGame(host, appID, restartKind) {
+  var isRestart = !!restartKind;
   if (!host || !host.paired) {
     console.error('%c[index.js, startGame]', 'color: green;', 'Error: Attempted to start a game, but the host was not initialized properly! Host object: ', host);
     return;
   }
+  clearStreamRetryTimer();
+  var launchId = ++streamLaunchId;
+  streamLaunchPending = true;
+  streamLaunchHost = host;
+  streamLaunchAppId = appID;
+  streamLaunchAnsweredAt = 0;
+  streamControlConnected = false;
+  if (!isRestart) {
+    streamRetried = {};
+    streamLaunchAppTitle = '';
+  } else {
+    streamRetried[restartKind] = true;
+  }
+
   localStorage.setItem('lastOpenedApp_' + host.serverUid, appID);
   startTimeline.begin();
 
   // Say right away that the press was understood. The spinner only appears after the server info
   // request below, which can take a moment on a slow network.
   var pressedTitle = $('#game-container-' + appID + ' .game-text').first().text() || host.hostname;
-  snackbarLog('Starting %1$s...', pressedTitle);
+  if (!isRestart) {
+    snackbarLog('Starting %1$s...', pressedTitle);
+  }
 
   // Start the audio scheduler of the Web Audio backend while we are still running inside the
   // handler of the key press that started the stream, because the audio context of a device
   // with an autoplay policy can only be created from a user gesture
   if (isWebAudioBackendSelected()) {
-    startAudioScheduler();
+    if (isRestart && typeof _audContext !== 'undefined' && _audContext && typeof resetAudioSchedulerForRetry === 'function') {
+      resetAudioSchedulerForRetry();
+    } else {
+      startAudioScheduler();
+    }
   }
 
   // Refresh the server info, because the user might have quit the game
   host.refreshServerInfo().then(function(ret) {
+    if (launchId !== streamLaunchId) {
+      return;
+    }
     startTimeline.mark('server info');
     host.getAppById(appID).then(function(appToStart) {
+      if (launchId !== streamLaunchId) {
+        return;
+      }
       startTimeline.mark('app lookup');
       var matchesCurrentGame = (host.currentGame == appID)
         || Boolean(appToStart && appToStart.uuid && host.currentGameUuid && host.currentGameUuid === appToStart.uuid);
+      if (isRestart && (!appToStart || (host.currentGame != 0 && !matchesCurrentGame))) {
+        endStreamRestart(restartKind, 'app unavailable or another app is running on host');
+        return;
+      }
       if (host.currentGame != 0 && !matchesCurrentGame) {
         host.getAppById(host.currentGame).then(function(currentApp) {
+          if (launchId !== streamLaunchId) {
+            return;
+          }
+          streamLaunchPending = false;
           // Find the existing overlay and dialog elements
           var quitAppOverlay = document.querySelector('#quitAppDialogOverlay');
           var quitAppDialog = document.querySelector('#quitAppDialog');
@@ -3730,6 +3955,9 @@ function startGame(host, appID) {
           $('#cancelQuitApp').off('click');
           $('#cancelQuitApp').on('click', function() {
             console.log('%c[index.js, startGame]', 'color: green;', 'Closing app dialog and returning.');
+            if (typeof stopAudioScheduler === 'function') {
+              stopAudioScheduler();
+            }
             quitAppOverlay.style.display = 'none';
             quitAppDialog.close();
             isDialogOpen = false;
@@ -3745,6 +3973,9 @@ function startGame(host, appID) {
               Navigation.change(Views.Apps);
               startGame(host, appID);
             }).catch(function(error) {
+              if (typeof stopAudioScheduler === 'function') {
+                stopAudioScheduler();
+              }
               console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to stop the running app before starting another!', error);
             });
             quitAppOverlay.style.display = 'none';
@@ -3755,6 +3986,13 @@ function startGame(host, appID) {
 
           return;
         }, function(failedCurrentApp) {
+          if (launchId !== streamLaunchId) {
+            return;
+          }
+          streamLaunchPending = false;
+          if (typeof stopAudioScheduler === 'function') {
+            stopAudioScheduler();
+          }
           console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to get the current running app from ' + host.hostname + '\n Returned error was: ' + failedCurrentApp + '!', '\n Host object: ' + '\n', host, '\n' + host.toString()); // Logging both object (for console) and toString-ed object (for text logs)
           return;
         });
@@ -3781,11 +4019,13 @@ function startGame(host, appID) {
       const audioJitterMs = parseInt($('#jitterSlider').val());
       const playHostAudio = $('#playHostAudioSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const decryptHostAudio = $('#decryptHostAudioSwitch').parent().hasClass('is-checked') ? 1 : 0;
+      const audioQos = $('#audioQosSwitch').parent().hasClass('is-checked') ? 1 : 0;
       var videoCodec = $('#selectCodec').data('value').toString();
       const hdrMode = $('#hdrModeSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const sdr10Bit = $('#sdr10BitSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const fullRange = $('#fullRangeSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const gameMode = $('#gameModeSwitch').parent().hasClass('is-checked') ? 1 : 0;
+      const videoQos = $('#videoQosSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const disableWarnings = $('#disableWarningsSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const performanceStats = $('#performanceStatsSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const speculativeRfi = $('#speculativeRfiSwitch').parent().hasClass('is-checked') ? 1 : 0;
@@ -3817,16 +4057,18 @@ function startGame(host, appID) {
       '\n Mouse emulation: ' + mouseEmulation + 
       '\n Flip A/B face buttons: ' + flipABfaceButtons + 
       '\n Flip X/Y face buttons: ' + flipXYfaceButtons + 
-      '\n Audio backend: ' + audioBackend +
+      '\n Audio backend: ' + audioBackend + 
       '\n Audio configuration: ' + audioConfig + 
       '\n Audio synchronization: ' + audioSync + 
       '\n Audio jitter buffer: ' + audioJitterMs + ' ms' +
       '\n Play host audio: ' + playHostAudio + 
       '\n Decrypt host audio: ' + decryptHostAudio + 
+      '\n Prioritize sound on Wi-Fi: ' + audioQos + 
       '\n Video codec: ' + videoCodec + 
       '\n Video HDR mode: ' + hdrMode + 
       '\n Full color range: ' + fullRange + 
       '\n Game Mode: ' + gameMode + 
+      '\n Prioritize picture on Wi-Fi: ' + videoQos + 
       '\n Disable connection warnings: ' + disableWarnings + 
       '\n Performance statistics: ' + performanceStats +
       '\n Experimental RFI recovery: ' + speculativeRfi);
@@ -3862,6 +4104,7 @@ function startGame(host, appID) {
       };
 
       // Shows a loading message to launch the application and start stream mode
+      streamLaunchAppTitle = appToStart.title;
       $('#loadingSpinnerMessage').text(t('Starting %1$s...', appToStart.title));
       showStreamMode();
 
@@ -3878,13 +4121,21 @@ function startGame(host, appID) {
           gamepadMask, // Connect gamepad mask
           launchOptions
         ).then(function(launchResult) {
+          if (launchId !== streamLaunchId) {
+            return;
+          }
           startTimeline.mark('launch');
           $xml = $($.parseXML(launchResult.toString()));
           $root = $xml.find('root');
           var status_code = $root.attr('status_code');
           var status_message = $root.attr('status_message');
           if (status_code != 200) {
-            $('#loadingSpinnerMessage').text('');
+            streamLaunchPending = false;
+            isInGame = false;
+            if (typeof stopAudioScheduler === 'function') {
+              stopAudioScheduler();
+            }
+            resetStreamLoadingUi();
             snackbarLogLong('Error %1$s: %2$s', status_code, status_message);
             showApps(host).then(() => {
               // Scroll to the current game row
@@ -3895,9 +4146,11 @@ function startGame(host, appID) {
             return;
           }
           showLaunchClientWarning($root);
+          streamLaunchAnsweredAt = Date.now();
           // Start stream request
           beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
             audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
+          sendNextStreamOptions(videoQos, audioQos);
           sendMessage('startRequest', [
             host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
             host.appVersion, host.gfeVersion, $root.find('sessionUrl0').text().trim(), host.serverCodecModeSupport,
@@ -3905,12 +4158,29 @@ function startGame(host, appID) {
             audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
             gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
           ]).then(function() {
+            if (launchId === streamLaunchId) {
+              streamLaunchPending = false;
+            }
             startTimeline.mark('native start');
           }, function(error) {
             logDiagnostic('Stream start request was rejected: ' + error);
+            handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
           });
         }, function(failedResumeApp) {
+          if (launchId !== streamLaunchId) {
+            return;
+          }
+          streamLaunchPending = false;
           console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to resume app with id: ' + appID + '\n Returned error was: ' + failedResumeApp + '!');
+          if (isRestart) {
+            endStreamRestart(restartKind, 'resume request failed: ' + failedResumeApp);
+            return;
+          }
+          isInGame = false;
+          if (typeof stopAudioScheduler === 'function') {
+            stopAudioScheduler();
+          }
+          resetStreamLoadingUi();
           snackbarLog('Failed to resume %1$s', appToStart.title);
           showApps(host).then(() => {
             // Scroll to the current game row
@@ -3934,18 +4204,26 @@ function startGame(host, appID) {
         gamepadMask, // Connect gamepad mask
         launchOptions
       ).then(function(launchResult) {
+        if (launchId !== streamLaunchId) {
+          return;
+        }
         startTimeline.mark('launch');
         $xml = $($.parseXML(launchResult.toString()));
         $root = $xml.find('root');
         var status_code = $root.attr('status_code');
         var status_message = $root.attr('status_message');
         if (status_code != 200) {
+          streamLaunchPending = false;
+          isInGame = false;
+          if (typeof stopAudioScheduler === 'function') {
+            stopAudioScheduler();
+          }
           if (status_code == 4294967295 && status_message == 'Invalid') {
             // Special case handling an audio capture error which GFE doesn't provide any useful status message
             status_code = 418;
             status_message = t('Audio capture device is missing. Please reinstall the audio drivers.');
           }
-          $('#loadingSpinnerMessage').text('');
+          resetStreamLoadingUi();
           snackbarLogLong('Error %1$s: %2$s', status_code, status_message);
           showApps(host).then(() => {
             // Scroll to the current game row
@@ -3956,9 +4234,11 @@ function startGame(host, appID) {
           return;
         }
         showLaunchClientWarning($root);
+        streamLaunchAnsweredAt = Date.now();
         // Start stream request
         beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
           audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
+        sendNextStreamOptions(videoQos, audioQos);
         sendMessage('startRequest', [
           host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
           host.appVersion, host.gfeVersion, $root.find('sessionUrl0').text().trim(), host.serverCodecModeSupport,
@@ -3966,12 +4246,29 @@ function startGame(host, appID) {
           audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
           gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
         ]).then(function() {
+          if (launchId === streamLaunchId) {
+            streamLaunchPending = false;
+          }
           startTimeline.mark('native start');
         }, function(error) {
           logDiagnostic('Stream start request was rejected: ' + error);
+          handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
         });
       }, function(failedLaunchApp) {
+        if (launchId !== streamLaunchId) {
+          return;
+        }
+        streamLaunchPending = false;
         console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to launch app with id: ' + appID + '\n Returned error was: ' + failedLaunchApp + '!');
+        if (isRestart) {
+          endStreamRestart(restartKind, 'launch request failed: ' + failedLaunchApp);
+          return;
+        }
+        isInGame = false;
+        if (typeof stopAudioScheduler === 'function') {
+          stopAudioScheduler();
+        }
+        resetStreamLoadingUi();
         snackbarLog('Failed to launch %1$s', appToStart.title);
         showApps(host).then(() => {
           // Scroll to the current game row
@@ -3981,9 +4278,28 @@ function startGame(host, appID) {
         }, handleShowAppsNavigationFailure);
         return;
       });
+    }, function(failedAppLookup) {
+      if (launchId !== streamLaunchId) {
+        return;
+      }
+      streamLaunchPending = false;
+      if (isRestart) {
+        endStreamRestart(restartKind, 'app lookup failed: ' + failedAppLookup);
+      } else if (typeof stopAudioScheduler === 'function') {
+        stopAudioScheduler();
+      }
     });
   }, function(failedRefreshInfo) {
+    if (launchId !== streamLaunchId) {
+      return;
+    }
+    streamLaunchPending = false;
     console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to refresh server info! Returned error was: ' + failedRefreshInfo + ' and failed server was: ' + '\n', host, '\n' + host.toString()); // Logging both object (for console) and toString-ed object (for text logs)
+    if (isRestart) {
+      endStreamRestart(restartKind, 'server info refresh failed: ' + failedRefreshInfo);
+    } else if (typeof stopAudioScheduler === 'function') {
+      stopAudioScheduler();
+    }
   });
 }
 
@@ -4603,6 +4919,22 @@ function saveDecryptHostAudio() {
   }, 100);
 }
 
+function saveAudioQos() {
+  setTimeout(() => {
+    const chosenAudioQos = $('#audioQosSwitch').parent().hasClass('is-checked');
+    console.log('%c[index.js, saveAudioQos]', 'color: green;', 'Saving prioritize sound on Wi-Fi state: ' + chosenAudioQos);
+    storeData('audioQos', chosenAudioQos, null);
+  }, 100);
+}
+
+function saveVideoQos() {
+  setTimeout(() => {
+    const chosenVideoQos = $('#videoQosSwitch').parent().hasClass('is-checked');
+    console.log('%c[index.js, saveVideoQos]', 'color: green;', 'Saving prioritize picture on Wi-Fi state: ' + chosenVideoQos);
+    storeData('videoQos', chosenVideoQos, null);
+  }, 100);
+}
+
 function saveVideoCodec() {
   var chosenVideoCodec = $(this).data('value');
   const selectedH264Codec = $('#h264').data('value');
@@ -4956,6 +5288,14 @@ function restoreDefaultsSettingsValues() {
   const defaultDecryptHostAudio = false;
   document.querySelector('#decryptHostAudioBtn').MaterialSwitch.off();
   storeData('decryptHostAudio', defaultDecryptHostAudio, null);
+
+  const defaultAudioQos = true;
+  document.querySelector('#audioQosBtn').MaterialSwitch.on();
+  storeData('audioQos', defaultAudioQos, null);
+
+  const defaultVideoQos = true;
+  document.querySelector('#videoQosBtn').MaterialSwitch.on();
+  storeData('videoQos', defaultVideoQos, null);
 
   const defaultVideoCodec = 'H264';
   $('#selectCodec').text('H.264').attr('data-value', defaultVideoCodec).data('value', defaultVideoCodec);
@@ -5333,6 +5673,28 @@ function loadUserDataCb() {
       document.querySelector('#decryptHostAudioBtn').MaterialSwitch.off();
     } else {
       document.querySelector('#decryptHostAudioBtn').MaterialSwitch.on();
+    }
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored audioQos preferences.');
+  getData('audioQos', function(previousValue) {
+    if (previousValue.audioQos == null) {
+      document.querySelector('#audioQosBtn').MaterialSwitch.on(); // On by default
+    } else if (previousValue.audioQos == false) {
+      document.querySelector('#audioQosBtn').MaterialSwitch.off();
+    } else {
+      document.querySelector('#audioQosBtn').MaterialSwitch.on();
+    }
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored videoQos preferences.');
+  getData('videoQos', function(previousValue) {
+    if (previousValue.videoQos == null) {
+      document.querySelector('#videoQosBtn').MaterialSwitch.on(); // On by default
+    } else if (previousValue.videoQos == false) {
+      document.querySelector('#videoQosBtn').MaterialSwitch.off();
+    } else {
+      document.querySelector('#videoQosBtn').MaterialSwitch.on();
     }
   });
 
@@ -6199,13 +6561,20 @@ document.addEventListener('visibilitychange', function() {
   // Check if the page becomes hidden while a stream session is active
   if (isHidden && isInGame === true) {
     console.log('%c[index.js, visibilitychange]', 'color: green;', 'Stopping the stream session because Moonlight went to the background.');
-    try {
-      // Stop the stream to prevent background video decoding and network usage
-      Module.stopStream();
+    if (cancelPendingStreamRetry(false)) {
       wasStreamStoppedInBackground = true;
-    } catch (error) {
-      console.error('%c[index.js, visibilitychange]', 'color: green;', 'Error: Failed to stop the stream session: ' + error);
+    } else {
+      try {
+        // Stop the stream to prevent background video decoding and network usage
+        Module.stopStream();
+        wasStreamStoppedInBackground = true;
+      } catch (error) {
+        console.error('%c[index.js, visibilitychange]', 'color: green;', 'Error: Failed to stop the stream session: ' + error);
+      }
     }
+  } else if (isHidden && isStreamStartPending()) {
+    cancelPendingStreamRetry(false);
+    wasStreamStoppedInBackground = true;
   } else if (!isHidden && wasStreamStoppedInBackground) {
     // Notify the user that they can resume the game
     wasStreamStoppedInBackground = false;

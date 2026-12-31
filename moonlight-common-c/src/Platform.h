@@ -43,7 +43,9 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <fcntl.h>
+#ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#endif
 #endif
 
 #ifdef _WIN32
@@ -72,21 +74,45 @@
 #include "Limelight.h"
 
 #ifdef LC_LOG
+// Moonlight Plus: the build defines LC_LOG (CMakeLists.txt), so that the lines reach the listener of the app, which
+// keeps them for its diagnostic log. The formatted line is passed as the argument of "%s", not as the format: the
+// listener takes a format, and a line can hold a '%' (e.g. "packet loss: 0.500000%"). Before the first connection
+// there is no listener yet (LiStartConnection() sets it), so a line of that time (e.g. of the STUN request) goes to
+// the console as it did without LC_LOG. The buffer has a name that no caller uses: an argument named like it would
+// be read from the buffer itself.
+#ifdef __EMSCRIPTEN__
 #define Limelog(format, ...) \
     do { \
         if (ListenerCallbacks.logMessage) { \
-            char message[1024]; \
-            snprintf(message, sizeof(message), format, ##__VA_ARGS__); \
-            ListenerCallbacks.logMessage("%s", message); \
+            char limelogLine_[1024]; \
+            snprintf(limelogLine_, sizeof(limelogLine_), format, ##__VA_ARGS__); \
+            ListenerCallbacks.logMessage("%s", limelogLine_); \
+        } \
+        else if (EM_LOG_CONSOLE) { \
+            emscripten_log(EM_LOG_CONSOLE, format, ##__VA_ARGS__); \
         } \
     } while(0)
 #else
+#define Limelog(format, ...) \
+    do { \
+        if (ListenerCallbacks.logMessage) { \
+            char limelogLine_[1024]; \
+            snprintf(limelogLine_, sizeof(limelogLine_), format, ##__VA_ARGS__); \
+            ListenerCallbacks.logMessage("%s", limelogLine_); \
+        } \
+    } while(0)
+#endif
+#else
+#ifdef __EMSCRIPTEN__
 #define Limelog(format, ...) \
     do { \
         if (EM_LOG_CONSOLE) { \
             emscripten_log(EM_LOG_CONSOLE, format, ##__VA_ARGS__); \
         } \
     } while(0)
+#else
+#define Limelog(format, ...) do {} while(0)
+#endif
 #endif
 
 #if defined(LC_WINDOWS)
@@ -163,4 +189,5 @@ int initializePlatform(void);
 void cleanupPlatform(void);
 
 uint64_t PltGetMillis(void);
+uint64_t PltGetMicroseconds(void);
 bool PltSafeStrcpy(char* dest, size_t dest_size, const char* src);

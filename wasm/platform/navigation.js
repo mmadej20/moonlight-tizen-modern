@@ -1383,7 +1383,8 @@ const Views = {
       'playHostAudioBtn',
       isAudioOutputDisabled() ? null : 'decryptHostAudioBtn',
       'volumeBarBtn',
-      'continuousAudioBtn'
+      'continuousAudioBtn',
+      'audioQosBtn'
     ].filter(Boolean)),
     up: function() {
       this.view.prevOption();
@@ -1526,7 +1527,8 @@ const Views = {
       'fullRangeBtn',
       'gameModeBtn',
       'selectVirtualDisplay',
-      'selectScaleFactor'
+      'selectScaleFactor',
+      'videoQosBtn'
     ].filter((id) => !isSettingRowHidden(id))),
     up: function() {
       this.view.prevOption();

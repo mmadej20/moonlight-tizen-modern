@@ -115,6 +115,7 @@ class MoonlightInstance {
     std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
     std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
     bool sdr10Bit);
+  void SetNextStreamOptions(bool videoQos, bool audioQos);
   MessageResult StopStream();
 
   MessageResult CancelRequest(int callbackId);
@@ -153,6 +154,7 @@ class MoonlightInstance {
   static void* StopThreadFunc(void* context);
 
   static void ClStageStarting(int stage);
+  static void ClStageComplete(int stage);
   static void ClStageFailed(int stage, int errorCode);
   static void ClConnectionStarted(void);
   static void ClConnectionTerminated(int errorCode);
@@ -299,6 +301,8 @@ class MoonlightInstance {
   std::atomic<bool> m_PerformanceStatsEnabled{false};
 
   STREAM_CONFIGURATION m_StreamConfig;
+  bool m_NextVideoQos = true;
+  bool m_NextAudioQos = true;
   ConnectionLifecycle m_ConnectionLifecycle;
   std::atomic<bool> m_ConnectionCancelled{false};
   std::atomic<bool> m_TerminationReported{false};
@@ -370,6 +374,7 @@ MessageResult startStream(std::string host, int httpPort, std::string width, std
   std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
   std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
   bool sdr10Bit);
+void setNextStreamOptions(bool videoQos, bool audioQos);
 MessageResult stopStream();
 
 MessageResult cancelRequest(int callbackId);

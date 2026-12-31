@@ -272,8 +272,6 @@ function handleMessage(msg) {
   if (msg.indexOf('streamTerminated: ') === 0) {
     // A menu that is open goes first: it gives the controls back and leaves the views as they were before the stream
     StreamMenu.close();
-    // Release the audio scheduler of the Web Audio backend, which is a no-op for the EMSS backend
-    stopAudioScheduler();
     // The stream is over: the volume keys go back to the system, and the watch of the main thread stops
     VolumeControl.stop();
     LagWatch.stop();
@@ -290,6 +288,19 @@ function handleMessage(msg) {
     $('#wasm_module').css('display', 'none');
     // Show a termination snackbar message if the termination was unexpected
     var errorCode = parseInt(msg.replace('streamTerminated: ', ''));
+    if (typeof onStreamTerminatedBeforeLeave === 'function') {
+      onStreamTerminatedBeforeLeave(errorCode);
+    }
+    var retryKind = errorCode === -100 ? 'noVideo' : (errorCode === -300 ? 'heldStart' : '');
+    if (retryKind && !wasStreamStoppedInBackground && typeof retryStreamStart === 'function' && retryStreamStart(retryKind) === true) {
+      // Keep the user-gesture AudioContext open across silent retry so Tizen autoplay policy does not suspend it
+      if (typeof resetAudioSchedulerForRetry === 'function') {
+        resetAudioSchedulerForRetry();
+      }
+      return;
+    }
+    // Release the audio scheduler of the Web Audio backend, which is a no-op for the EMSS backend
+    stopAudioScheduler();
     switch (errorCode) {
       case 0: // ML_ERROR_GRACEFUL_TERMINATION
         break;
@@ -311,6 +322,9 @@ function handleMessage(msg) {
       case -200: // ERROR_VIDEO_SETUP_FAILED
         snackbarLogLong('The TV was unable to start the streaming with the selected video settings. Try reducing the resolution or frame rate and consider changing the codec.');
         break;
+      case -300: // ML_ERROR_RTSP_DECRYPT_FAILED
+        snackbarLogLong('The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.');
+        break;
       default:
         snackbarLogLong('Connection terminated');
         break;
@@ -331,6 +345,10 @@ function handleMessage(msg) {
         console.error('%c[messages.js, handleMessage]', 'color: gray;', 'Error: Failed to reload the app list after stream termination:', error);
       }
     });
+  } else if (msg === 'ControlStreamConnected') {
+    if (typeof onControlStreamConnected === 'function') {
+      onControlStreamConnected();
+    }
   } else if (msg === 'Connection Established') {
     // Write where the time of this start went
     if (typeof finishStartTimeline === 'function') {

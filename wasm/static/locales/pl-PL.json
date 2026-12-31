@@ -464,5 +464,11 @@
   "Encoder:": "Enkoder:",
   "VRAM:": "VRAM:",
   "10-bit SDR has been disabled due to unsupported H.264 codec.": "10-bit SDR zostało wyłączone, bo kodek H.264 go nie obsługuje.",
-  "H.264 codec does not support 10-bit SDR.": "Kodek H.264 nie obsługuje 10-bit SDR."
+  "H.264 codec does not support 10-bit SDR.": "Kodek H.264 nie obsługuje 10-bit SDR.",
+  "Prioritize sound on Wi-Fi": "Priorytet dźwięku w Wi-Fi",
+  "- On the home network, asks the PC to send the sound with priority (DSCP). Turn it off if only the sound crackles or drops out over Wi-Fi while the picture is clean: some routers handle prioritized sound badly.": "- W sieci lokalnej prosi komputer o wysyłanie dźwięku z priorytetem (DSCP). Wyłącz tę opcję, jeśli w Wi-Fi trzeszczy lub przerywa sam dźwięk, a obraz jest płynny — część routerów źle obsługuje priorytetyzowany dźwięk.",
+  "Prioritize picture on Wi-Fi": "Priorytet obrazu w Wi-Fi",
+  "- On the home network, asks the PC to send the picture with priority (DSCP), as before. Turn it off as a test if frames arrive slowly over Wi-Fi at a high bitrate: the PC then sends the picture like any other data. The sound has its own switch, Prioritize sound on Wi-Fi, in the Audio Settings.": "- W sieci lokalnej prosi komputer o wysyłanie obrazu z priorytetem (DSCP), tak jak dotąd. Wyłącz testowo, jeśli klatki docierają wolno przez Wi-Fi przy wysokim bitrate: komputer wyśle wtedy obraz jak zwykłe dane. Dźwięk ma własny przełącznik „Priorytet dźwięku w Wi-Fi” w Ustawieniach dźwięku.",
+  "The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.": "Komputer nadal utrzymuje poprzednią próbę uruchomienia, np. z innego urządzenia. Odczekaj kilka sekund i uruchom ponownie.",
+  "Waiting for the PC to release the earlier start...": "Oczekiwanie na zwolnienie poprzedniej sesji przez komputer..."
 }

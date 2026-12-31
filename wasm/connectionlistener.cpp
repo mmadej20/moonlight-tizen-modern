@@ -14,12 +14,23 @@ void MoonlightInstance::ClStageStarting(int stage) {
   PostToJs(std::string("ProgressMsg: Starting ") + std::string(LiGetStageName(stage)) + std::string("..."));
 }
 
+void MoonlightInstance::ClStageComplete(int stage) {
+  if (stage != STAGE_CONTROL_STREAM_START || (g_Instance && g_Instance->m_ConnectionCancelled)) {
+    return;
+  }
+  PostToJs(std::string("ControlStreamConnected"));
+}
+
 void MoonlightInstance::ClStageFailed(int stage, int errorCode) {
   if (g_Instance && g_Instance->m_ConnectionCancelled) {
     return;
   }
   // The stream termination message already explains why the video setup failed
   if (stage == STAGE_VIDEO_STREAM_START && errorCode == ERROR_VIDEO_SETUP_FAILED) {
+    return;
+  }
+  // The host answered RTSP with the key of an earlier held start: the front end retries once and explains if needed
+  if (stage == STAGE_RTSP_HANDSHAKE && errorCode == ML_ERROR_RTSP_DECRYPT_FAILED) {
     return;
   }
   PostToJs(std::string("DialogMsg: ") + std::string(LiGetStageName(stage)) + std::string(" failed (error ") + std::to_string(errorCode) + std::string(")"));
@@ -83,13 +94,14 @@ void MoonlightInstance::ClLogMessage(const char* format, ...) {
 }
 
 void MoonlightInstance::ClConnectionStatusUpdate(int connectionStatus) {
+  // Runs on the video receive thread, so post asynchronously to avoid blocking socket reads
   if (g_Instance->m_DisableWarningsEnabled == false) {
     switch (connectionStatus) {
       case CONN_STATUS_OKAY:
-        PostToJs(std::string("NoWarningMsg: ") + std::string("Connection to PC has been improved."));
+        PostToJsAsync(std::string("NoWarningMsg: ") + std::string("Connection to PC has been improved."));
         break;
       case CONN_STATUS_POOR:
-        PostToJs(std::string("WarningMsg: ") + std::string("Slow connection to PC.\nReduce your bitrate!"));
+        PostToJsAsync(std::string("WarningMsg: ") + std::string("Slow connection to PC.\nReduce your bitrate!"));
         break;
       default:
         break;
@@ -99,6 +111,7 @@ void MoonlightInstance::ClConnectionStatusUpdate(int connectionStatus) {
 
 CONNECTION_LISTENER_CALLBACKS MoonlightInstance::s_ClCallbacks = {
   .stageStarting = MoonlightInstance::ClStageStarting,
+  .stageComplete = MoonlightInstance::ClStageComplete,
   .stageFailed = MoonlightInstance::ClStageFailed,
   .connectionStarted = MoonlightInstance::ClConnectionStarted,
   .connectionTerminated = MoonlightInstance::ClConnectionTerminated,

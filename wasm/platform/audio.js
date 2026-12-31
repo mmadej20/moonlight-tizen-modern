@@ -234,6 +234,27 @@ function stopAudioScheduler(generation) {
   }
 }
 
+// Reset scheduler state for a silent stream retry without closing the user-gesture AudioContext
+function resetAudioSchedulerForRetry() {
+  _audGeneration++;
+  if (_audContext && _audStats) {
+    _audLogStatistics(true);
+  }
+
+  _audNextTime = 0.0;
+  _audStreamRate = 0;
+  _audRatio = 1.0;
+  _audPhase = 0.0;
+  _audTail = null;
+  if (_audContext) {
+    _audRunning = true;
+    _audResetStatistics();
+  } else {
+    _audRunning = false;
+    _audStats = null;
+  }
+}
+
 // Adopt the format of the stream, which is only known once the first frame has been decoded
 function _audAdoptStreamFormat(sampleRate, channels) {
   _audStreamRate = sampleRate;

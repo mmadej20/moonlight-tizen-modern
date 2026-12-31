@@ -337,7 +337,7 @@ assert(/e\.key === 'XF86Back' && isInGame === true && !StreamMenu\.isOpen\(\)/.t
 
 // The messages: the menu opens by the message of the pad, and closes first when the stream ends
 assert(/msg === 'streamMenuOpen'\) \{\s*[^}]*if \(isInGame === true\) \{\s*StreamMenu\.open\(\);/.test(messages));
-assert(/msg\.indexOf\('streamTerminated: '\) === 0\) \{\s*[^\n]*\n\s*StreamMenu\.close\(\);\s*[^\n]*\n\s*stopAudioScheduler\(\);/.test(messages), 'the menu goes first when the stream ends');
+assert(/msg\.indexOf\('streamTerminated: '\) === 0\) \{\s*[^\n]*\n\s*StreamMenu\.close\(\);[\s\S]*?stopAudioScheduler\(\);/.test(messages), 'the menu goes first when the stream ends');
 assert((messages.match(/StreamMenu\.refresh\(\);/g) || []).length === 2, 'the statistics messages refresh an open menu');
 
 // The remote: the green key toggles the menu during a stream only
