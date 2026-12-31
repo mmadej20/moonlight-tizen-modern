@@ -33,6 +33,7 @@ for t in tests/*_tests.cpp tests/*_tests.c; do
   extra=(); libs=(); extra_cflags=()
   case "$name" in
     av1_hdr_metadata_tests)     extra_cflags=(-Imoonlight-common-c/src) ;;
+    controller_mapping_type_tests) extra_cflags=(-Imoonlight-common-c/src) ;;
     diagnostic_log_tests)       extra=(wasm/diagnostic_log.cpp) ;;
     fec_repair_tests)           extra=(moonlight-common-c/reedsolomon/rs.c); extra_cflags=(-Wno-sign-compare) ;;
     http_buffer_tests)          extra=(libgamestream/http_buffer.c) ;;

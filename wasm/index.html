@@ -331,6 +331,39 @@
                 </label>
               </div>
             </div>
+            <div id="controllerTypeOption" class="setting-option">
+              <label data-i18n="Controller type sent to PC">Controller type sent to PC</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Auto detects PlayStation, Xbox, or Nintendo controllers by ID. Override it if a game shows the wrong button prompts.">
+                - Auto detects PlayStation, Xbox, or Nintendo controllers by ID. Override it if a game shows the wrong button prompts.
+              </span>
+              <div id="controllerTypeMenu">
+                <button type="button" id="selectControllerType" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-value="Auto" data-i18n="Auto">Auto</button>
+              </div>
+              <ul class="controllerTypeMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectControllerType">
+                <li class="mdl-menu__item" data-value="Auto" data-i18n="Auto">Auto</li>
+                <li class="mdl-menu__item" data-value="Xbox" data-i18n="Xbox">Xbox</li>
+                <li class="mdl-menu__item" data-value="PlayStation" data-i18n="PlayStation">PlayStation</li>
+                <li class="mdl-menu__item" data-value="Nintendo" data-i18n="Nintendo">Nintendo</li>
+              </ul>
+            </div>
+            <div id="buttonMappingOption" class="setting-option">
+              <label data-i18n="Button mapping">Button mapping</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Remap buttons and calibrate worn sticks per controller for games. Menus and shortcuts always use physical buttons.">
+                - Remap buttons and calibrate worn sticks per controller for games. Menus and shortcuts always use physical buttons.
+              </span>
+              <div id="buttonMappingMenu">
+                <button type="button" id="buttonMappingBtn" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-i18n="Configure">Configure</button>
+              </div>
+            </div>
+            <div id="inputTestOption" class="setting-option">
+              <label data-i18n="Input test">Input test</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Live preview of remote key codes and connected controller buttons, triggers, and sticks.">
+                - Live preview of remote key codes and connected controller buttons, triggers, and sticks.
+              </span>
+              <div id="inputTestMenu">
+                <button type="button" id="inputTestBtn" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-i18n="Open test">Open test</button>
+              </div>
+            </div>
           </div>
           <div id="audioSettings" class="settings-options">
             <div class="setting-option">
@@ -864,6 +897,8 @@
   <script type="text/javascript" src="platform/rumble.js"></script>
   <script type="text/javascript" src="platform/operation_guard.js"></script>
   <script type="text/javascript" src="platform/audio.js"></script>
+  <script type="text/javascript" src="platform/button_mapping.js"></script>
+  <script type="text/javascript" src="platform/input_test.js"></script>
   <script type="text/javascript" src="platform/index.js"></script>
   <script type="text/javascript" src="platform/navigation.js"></script>
   <script type="text/javascript" src="platform/remote_controller.js"></script>
@@ -1204,6 +1239,48 @@
         </button>
       </div>
     </aside>
+  </div>
+  <div id="buttonMappingOverlay" class="ui-modal-overlay" role="dialog" aria-modal="true" aria-label="Button mapping" style="display:none;">
+    <div id="buttonMappingPanel" class="ui-modal-panel" role="menu">
+      <div class="ui-modal-header">
+        <h3 class="ui-modal-title" data-i18n="Button mapping">Button mapping</h3>
+        <div class="ui-modal-subtitle" data-i18n="LEFT and RIGHT change a button. Changes apply on the next stream.">LEFT and RIGHT change a button. Changes apply on the next stream.</div>
+      </div>
+      <div id="buttonMappingList" class="ui-modal-list"></div>
+    </div>
+    <div id="buttonCalibrationPanel" class="ui-modal-panel" role="menu" style="display:none;">
+      <div class="ui-modal-header">
+        <h3 id="buttonCalibrationTitle" class="ui-modal-title"></h3>
+        <div id="buttonCalibrationText" class="ui-modal-subtitle"></div>
+      </div>
+      <pre id="buttonCalibrationValues" class="ui-modal-values"></pre>
+      <button type="button" id="buttonCalibrationContinue" class="ui-modal-row ui-fx" role="menuitem">
+        <span id="buttonCalibrationContinueLabel" class="ui-modal-row__label"></span>
+      </button>
+      <button type="button" id="buttonCalibrationCancel" class="ui-modal-row ui-fx" role="menuitem">
+        <span class="ui-modal-row__label" data-i18n="Cancel">Cancel</span>
+      </button>
+    </div>
+  </div>
+  <div id="inputTestOverlay" class="ui-modal-overlay" role="dialog" aria-modal="true" aria-label="Input test" style="display:none;">
+    <div id="inputTestPanel" class="ui-modal-panel ui-modal-panel--wide">
+      <div class="ui-modal-header">
+        <h3 class="ui-modal-title" data-i18n="Input test">Input test</h3>
+        <div class="ui-modal-subtitle" data-i18n="Press RETURN/ESC or hold controller B for 2 seconds to close.">Press RETURN/ESC or hold controller B for 2 seconds to close.</div>
+      </div>
+      <div class="input-test-grid">
+        <div class="input-test-card">
+          <div class="input-test-section-title" data-i18n="Remote / keyboard">Remote / keyboard</div>
+          <div id="inputTestKey" class="input-test-key"></div>
+          <div id="inputTestKeyInfo" class="input-test-info"></div>
+          <pre id="inputTestHistory" class="input-test-history"></pre>
+        </div>
+        <div class="input-test-card">
+          <div class="input-test-section-title" data-i18n="Controllers">Controllers</div>
+          <div id="inputTestPads" class="input-test-pads"></div>
+        </div>
+      </div>
+    </div>
   </div>
   <video id="wasm_module" autoplay tabindex="-1"></video>
 </body>

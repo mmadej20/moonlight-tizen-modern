@@ -30,6 +30,7 @@ const expectedJavaScriptSuites = [
   'tests/hosts_selection_tests.js',
   'tests/http_bridge_tests.js',
   'tests/http_timing_wiring_tests.js',
+  'tests/input_controller_tests.js',
   'tests/library_screen_tests.js',
   'tests/log_repeat_wiring_tests.js',
   'tests/media_ownership_wiring_tests.js',

@@ -2,7 +2,37 @@
 
 #include <Limelight.h>
 
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+#include <set>
+
 #define KEY_PREFIX 0x80
+
+// Keys and mouse buttons sent as pressed to the host without a matching release yet.
+// Accessed on the main thread only.
+static std::set<uint32_t> heldKeys;
+static std::set<int> heldMouseButtons;
+
+// Held by FlushMouseMovement() from exchanging pending deltas until LiSendMouseMoveEvent() queues them.
+static std::mutex mouseFlushMutex;
+
+static void ReleaseHeldInput() {
+  for (uint32_t keyCode : heldKeys) {
+    LiSendKeyboardEvent(KEY_PREFIX << 8 | keyCode, KEY_ACTION_UP, 0);
+  }
+  heldKeys.clear();
+  for (int button : heldMouseButtons) {
+    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+  }
+  heldMouseButtons.clear();
+}
+
+// Only forward standard Windows virtual-key codes (1..255); TV-only keys (> 0xFF like RETURN=10009,
+// color keys 403..406, CH+/CH- 427/428) would otherwise be truncated to unrelated low-byte PC keys.
+static bool IsPcKeyCode(uint32_t keyCode) {
+  return keyCode != 0 && keyCode <= 0xFF;
+}
 
 static int ConvertButtonToLiButton(unsigned short button) {
   switch (button) {
@@ -33,8 +63,8 @@ static char GetModifierFlags(const EmscriptenKeyboardEvent &event) {
   return flags;
 }
 
-// While the stream menu is open the keyboard and the mouse belong to the menu: nothing is pressed, moved or scrolled on the host.
-// What is let go (a key up, a mouse button up) still goes through, so that nothing stays pressed on the host.
+// While the stream menu is open, nothing new is pressed, moved, or scrolled on the host.
+// Releases still go through so nothing remains stuck pressed.
 EM_BOOL MoonlightInstance::HandleMouseDown(const EmscriptenMouseEvent &event) {
   if (MenuGate().IsCaptured()) {
     return EM_FALSE;
@@ -47,7 +77,16 @@ EM_BOOL MoonlightInstance::HandleMouseDown(const EmscriptenMouseEvent &event) {
     return EM_TRUE;
   }
 
-  LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, ConvertButtonToLiButton(event.button));
+  // Send queued relative movement before the click so the click lands where the pointer is.
+  FlushMouseMovement();
+  if (MenuGate().IsCaptured()) {
+    return EM_FALSE;
+  }
+  const int button = ConvertButtonToLiButton(event.button);
+  if (button != 0) {
+    LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, button);
+    heldMouseButtons.insert(button);
+  }
   return EM_TRUE;
 }
 
@@ -56,8 +95,8 @@ EM_BOOL MoonlightInstance::HandleMouseMove(const EmscriptenMouseEvent &event) {
     return EM_FALSE;
   }
 
-  m_MouseDeltaX.fetch_add(event.movementX);
-  m_MouseDeltaY.fetch_add(event.movementY);
+  m_MouseDeltaX.fetch_add(static_cast<int32_t>(event.movementX));
+  m_MouseDeltaY.fetch_add(static_cast<int32_t>(event.movementY));
 
   m_MouseLastPosX = event.screenX;
   m_MouseLastPosY = event.screenY;
@@ -70,7 +109,12 @@ EM_BOOL MoonlightInstance::HandleMouseUp(const EmscriptenMouseEvent &event) {
     return EM_FALSE;
   }
 
-  LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, ConvertButtonToLiButton(event.button));
+  FlushMouseMovement();
+  const int button = ConvertButtonToLiButton(event.button);
+  if (button != 0) {
+    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+    heldMouseButtons.erase(button);
+  }
   return EM_TRUE;
 }
 
@@ -79,58 +123,54 @@ EM_BOOL MoonlightInstance::HandleWheel(const EmscriptenWheelEvent &event) {
     return EM_FALSE;
   }
 
-  // Inverted delta y-axis to restore correct wheel direction
-  float accumulatedTicks = m_AccumulatedTicks.load();
-  while (!m_AccumulatedTicks.compare_exchange_weak(
-      accumulatedTicks,
-      accumulatedTicks - static_cast<float>(event.deltaY))) {
-  }
+  // Accumulate thousandths of a tick atomically (32-bit int avoids CAS loop and 64-bit atomics).
+  const double rawY = std::isfinite(event.deltaY) ? -event.deltaY * 1000.0 : 0.0;
+  const double milliTicksY = std::max(-1000000.0, std::min(1000000.0, rawY));
+  m_AccumulatedMilliTicks.fetch_add(static_cast<int32_t>(std::lround(milliTicksY)));
+  const double rawX = std::isfinite(event.deltaX) ? event.deltaX * 1000.0 : 0.0;
+  const double milliTicksX = std::max(-1000000.0, std::min(1000000.0, rawX));
+  m_AccumulatedMilliTicksX.fetch_add(static_cast<int32_t>(std::lround(milliTicksX)));
   return EM_TRUE;
 }
 
 EM_BOOL MoonlightInstance::HandleKeyDown(const EmscriptenKeyboardEvent &event) {
-  if (MenuGate().IsCaptured() || !m_MouseLocked.load()) {
+  const uint32_t keyCode = event.keyCode;
+  if (MenuGate().IsCaptured() || !m_MouseLocked.load() || !IsPcKeyCode(keyCode)) {
     return EM_FALSE;
   }
 
   char modifiers = GetModifierFlags(event);
-  uint32_t keyCode = event.keyCode;
 
-  // Check if the current modifier flags match the defined key combination on the keyboard
   if (modifiers == (MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT)) {
     if (keyCode == 0x51) { // Q key
-      // Terminate the connection
-      stopStream();
+      if (!event.repeat) {
+        stopStream();
+      }
       return EM_TRUE;
     } else if (keyCode == 0x53) { // S key
-      // Toggle performance stats overlay
-      toggleStats();
+      if (!event.repeat) {
+        toggleStats();
+      }
       return EM_TRUE;
-    } else {
-      // Wait until these keys come up to unlock the mouse
-      m_WaitingForAllModifiersUp = true;
     }
   }
 
   LiSendKeyboardEvent(KEY_PREFIX << 8 | keyCode, KEY_ACTION_DOWN, modifiers);
+  heldKeys.insert(keyCode);
   return EM_TRUE;
 }
 
 EM_BOOL MoonlightInstance::HandleKeyUp(const EmscriptenKeyboardEvent &event) {
-  if (!m_MouseLocked.load()) {
+  const uint32_t keyCode = event.keyCode;
+  if (!m_MouseLocked.load() || !IsPcKeyCode(keyCode)) {
     return EM_FALSE;
   }
 
-  char modifiers = GetModifierFlags(event);
-  uint32_t keyCode = event.keyCode;
-
-  // Check if all modifiers are up now
-  if (m_WaitingForAllModifiersUp && modifiers == 0) {
-    UnlockMouse();
-    m_WaitingForAllModifiersUp = false;
+  // Only forward release for keys that were pressed while locked.
+  if (heldKeys.erase(keyCode) == 0) {
+    return EM_FALSE;
   }
-
-  LiSendKeyboardEvent(KEY_PREFIX << 8 | keyCode, KEY_ACTION_UP, modifiers);
+  LiSendKeyboardEvent(KEY_PREFIX << 8 | keyCode, KEY_ACTION_UP, GetModifierFlags(event));
   return EM_TRUE;
 }
 
@@ -177,23 +217,51 @@ EM_BOOL handlePointerLockError(int eventType, const void *reserved, void *userDa
   return true;
 }
 
+static short ClampToShort(int64_t value) {
+  return static_cast<short>(std::max<int64_t>(-32768, std::min<int64_t>(32767, value)));
+}
+
+void MoonlightInstance::FlushMouseMovement() {
+  std::lock_guard<std::mutex> lock(mouseFlushMutex);
+  if (MenuGate().IsCaptured()) {
+    m_MouseDeltaX.exchange(0);
+    m_MouseDeltaY.exchange(0);
+    return;
+  }
+  int32_t deltaX = m_MouseDeltaX.exchange(0);
+  int32_t deltaY = m_MouseDeltaY.exchange(0);
+  while (deltaX != 0 || deltaY != 0) {
+    const short x = ClampToShort(deltaX);
+    const short y = ClampToShort(deltaY);
+    LiSendMouseMoveEvent(x, y);
+    deltaX -= x;
+    deltaY -= y;
+  }
+}
+
+static void SendScroll(int32_t milliTicks, std::atomic<int32_t>& accumulator, int (*send)(short)) {
+  const int64_t total = static_cast<int64_t>(milliTicks) * 5;
+  int64_t scroll = total / 1000;
+  const int32_t remainder = static_cast<int32_t>((total % 1000) / 5);
+  if (remainder != 0) {
+    accumulator.fetch_add(remainder);
+  }
+  while (scroll != 0) {
+    const short amount = ClampToShort(scroll);
+    send(amount);
+    scroll -= amount;
+  }
+}
+
 void MoonlightInstance::ReportMouseMovement() {
-  const int32_t mouseDeltaX = m_MouseDeltaX.exchange(0);
-  const int32_t mouseDeltaY = m_MouseDeltaY.exchange(0);
-  const float accumulatedTicks = m_AccumulatedTicks.exchange(0);
+  FlushMouseMovement();
+  const int32_t milliTicksY = m_AccumulatedMilliTicks.exchange(0);
+  const int32_t milliTicksX = m_AccumulatedMilliTicksX.exchange(0);
   if (MenuGate().IsCaptured()) {
     return;
   }
-
-  if (mouseDeltaX != 0 || mouseDeltaY != 0) {
-    LiSendMouseMoveEvent(mouseDeltaX, mouseDeltaY);
-  }
-
-  if (accumulatedTicks != 0) {
-    // We can have fractional ticks here, so multiply by WHEEL_DELTA
-    // to get actual scroll distance and use the high-res variant.
-    LiSendHighResScrollEvent(accumulatedTicks * 5);
-  }
+  SendScroll(milliTicksY, m_AccumulatedMilliTicks, LiSendHighResScrollEvent);
+  SendScroll(milliTicksX, m_AccumulatedMilliTicksX, LiSendHighResHScrollEvent);
 }
 
 void MoonlightInstance::LockMouse() {
@@ -209,17 +277,12 @@ void MoonlightInstance::DidLockMouse(int32_t result) {
     ClLogMessage("Error locking mouse, event type: %d\n", result);
   }
 
-  const bool mouseLocked = result == 0;
-  m_MouseLocked.store(mouseLocked);
-  if (mouseLocked) {
-    // Request an IDR frame to dump the frame queue that may have
-    // built up from the GL pipeline being stalled.
-    LiRequestIdrFrame();
-  }
+  m_MouseLocked.store(result == 0);
 }
 
 void MoonlightInstance::MouseLockLost() {
   m_MouseLocked.store(false);
+  ReleaseHeldInput();
 }
 
 void sendKeyboardEvent(uint32_t keyCode, uint16_t action, char modifiers) {

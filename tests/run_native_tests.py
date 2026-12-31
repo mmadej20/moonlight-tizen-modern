@@ -44,6 +44,7 @@ with tempfile.TemporaryDirectory(prefix='moonlight-native-') as output:
 
     extra = {
         'av1_hdr_metadata_tests': ['-Imoonlight-common-c/src'],
+        'controller_mapping_type_tests': ['-Imoonlight-common-c/src'],
         'fec_repair_tests': ['moonlight-common-c/reedsolomon/rs.c', '-Wno-sign-compare'],
         'http_context_tests': ['libgamestream/http_context.c'],
         'http_buffer_tests': ['libgamestream/http_buffer.c'],

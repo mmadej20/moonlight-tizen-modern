@@ -1337,7 +1337,10 @@ const Views = {
       'flipABfaceButtonsBtn',
       'flipXYfaceButtonsBtn',
       'psEmulationBtn',
-      'gcPersistBtn'
+      'gcPersistBtn',
+      'selectControllerType',
+      'buttonMappingBtn',
+      'inputTestBtn'
     ]),
     up: function() {
       this.view.prevOption();
@@ -1372,6 +1375,51 @@ const Views = {
     leave: function() {
       unmark(this.view.current());
     },
+  },
+  SelectControllerTypeMenu: {
+    isActive: () => isPopupMenuActive('controllerTypeMenu'),
+    view: new ListView(() =>
+      document.getElementById('controllerTypeMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectControllerType'), 250);
+    },
+    back: function() {
+      closePopupMenu('selectControllerType');
+      closeActiveVisibleMenu();
+      focusElement('selectControllerType');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
+  ButtonMappingPanel: {
+    isActive: () => typeof ButtonMapping !== 'undefined' && ButtonMapping.isOpen(),
+    up: function() { ButtonMapping.move(-1); },
+    down: function() { ButtonMapping.move(1); },
+    left: function() { ButtonMapping.stepValue(-1); },
+    right: function() { ButtonMapping.stepValue(1); },
+    accept: function() { ButtonMapping.accept(); },
+    back: function() { ButtonMapping.back(); },
+    press: function() {},
+    switch: function() {},
+    enter: function() {},
+    leave: function() {},
   },
   AudioSettings: {
     view: new ListView(() => [

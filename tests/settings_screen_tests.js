@@ -30,7 +30,7 @@ assert(settings.indexOf('id="settings-title"') < settings.indexOf('id="basicSett
 assert(settings.indexOf('id="settings-hints"') > settings.indexOf('id="aboutSettings"'), 'the hints are under the panes');
 
 // The navigation looks for the list of a menu as the fourth child of its row (label, hint, field, menu): the order stays
-const menus = ['videoResolutionMenu', 'videoFramerateMenu', 'videoBitrateMenu', 'languageMenu', 'audioBackendMenu', 'audioConfigMenu',
+const menus = ['videoResolutionMenu', 'videoFramerateMenu', 'videoBitrateMenu', 'languageMenu', 'controllerTypeMenu', 'audioBackendMenu', 'audioConfigMenu',
   'surroundQualityMenu', 'audioJitterMenu', 'videoCodecMenu', 'virtualDisplayMenu', 'scaleFactorMenu'];
 for (const menu of menus) {
   const row = new RegExp('<label[^>]*>[\\s\\S]*?</label>\\s*<span class="mdl-list__item-text-body"[^>]*>[\\s\\S]*?</span>\\s*<div id="' + menu + '">[\\s\\S]*?</div>\\s*<(ul|div) class="' + menu + ' ');

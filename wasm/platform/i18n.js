@@ -193,6 +193,14 @@
       }
     }
 
+    const selectControllerType = document.getElementById('selectControllerType');
+    if (selectControllerType) {
+      const selectedItem = document.querySelector(`.controllerTypeMenu li[data-value="${selectControllerType.dataset.value}"]`);
+      if (selectedItem) {
+        selectControllerType.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
+      }
+    }
+
     const selectCodec = document.getElementById('selectCodec');
     if (selectCodec) {
       const selectedItem = document.querySelector(`.videoCodecMenu li[data-value="${selectCodec.dataset.value}"]`);

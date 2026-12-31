@@ -344,11 +344,11 @@ function isPlayStationGamepadId(gamepadId) {
     return false;
   }
   var lower = gamepadId.toLowerCase();
-  if (/xbox|microsoft|nintendo|switch|pro controller|(?:vendor:\s*|vid[_:]|0x|\b)(?:045e|057e)(?:\b|[-_])/.test(lower)) {
-    return false;
-  }
   if (/(?:vendor:\s*|vid[_:]|0x|\b)054c(?:\b|[-_])/.test(lower)) {
     return true;
+  }
+  if (/xbox|x-box|microsoft|8bitdo|nintendo|joy-con|switch|pro controller|(?:vendor:\s*|vid[_:]|0x|\b)(?:045e|057e|2dc8)(?:\b|[-_])/.test(lower)) {
+    return false;
   }
   if (/dualsense|dualshock|playstation|\bps[45]\b|^wireless controller\b/.test(lower)) {
     return true;

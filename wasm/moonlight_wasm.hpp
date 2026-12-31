@@ -118,6 +118,8 @@ class MoonlightInstance {
     std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
     bool sdr10Bit);
   void SetNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata, bool efficientSurround);
+  void SetNextControllerOptions(std::string controllerType, std::string controllerMappings);
+  void SetPageHidden(bool hidden);
   MessageResult StopStream();
 
   MessageResult CancelRequest(int callbackId);
@@ -137,8 +139,10 @@ class MoonlightInstance {
   EM_BOOL HandleKeyDown(const EmscriptenKeyboardEvent& event);
   EM_BOOL HandleKeyUp(const EmscriptenKeyboardEvent& event);
 
+  void FlushMouseMovement();
   void ReportMouseMovement();
 
+  void SetControllerOptions(const std::string& controllerType, const std::string& controllerMappings);
   void HandleGamepadInputState(bool rumbleFeedback, bool mouseEmulation, bool flipABfaceButtons, bool flipXYfaceButtons);
   // Returns whether a controller is in use, which sets how soon the next poll is due
   bool PollGamepads();
@@ -322,6 +326,11 @@ class MoonlightInstance {
   bool m_NextHdrMetadata = false;
   bool m_NextEfficientSurround = true;
   bool m_EfficientSurround = true;
+  std::string m_NextControllerType;
+  std::string m_NextControllerMappings;
+  std::string m_ControllerType;
+  std::string m_ControllerMappings;
+  std::atomic<bool> m_PageHidden{false};
   ConnectionLifecycle m_ConnectionLifecycle;
   std::atomic<bool> m_ConnectionCancelled{false};
   std::atomic<bool> m_VideoSourceFailed{false};
@@ -341,8 +350,8 @@ class MoonlightInstance {
   std::atomic<bool> m_MouseLocked;
   long m_MouseLastPosX;
   long m_MouseLastPosY;
-  bool m_WaitingForAllModifiersUp;
-  std::atomic<float> m_AccumulatedTicks;
+  std::atomic<int32_t> m_AccumulatedMilliTicks;
+  std::atomic<int32_t> m_AccumulatedMilliTicksX;
   std::atomic<int32_t> m_MouseDeltaX;
   std::atomic<int32_t> m_MouseDeltaY;
   uint32_t m_HttpThreadPoolSequence;
@@ -397,6 +406,8 @@ MessageResult startStream(std::string host, int httpPort, std::string width, std
   std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
   bool sdr10Bit);
 void setNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata, bool efficientSurround);
+void setNextControllerOptions(std::string controllerType, std::string controllerMappings);
+void setPageHidden(bool hidden);
 MessageResult stopStream();
 
 MessageResult cancelRequest(int callbackId);

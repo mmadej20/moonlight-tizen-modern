@@ -157,6 +157,27 @@ function attachListeners() {
   $('#flipXYfaceButtonsSwitch').on('click', saveFlipXYfaceButtons);
   $('#psEmulationSwitch').on('click', savePsEmulation);
   $('#gcPersistSwitch').on('click', saveGcPersist);
+  $('.controllerTypeMenu li').on('click', saveControllerType);
+  $('#buttonMappingBtn').on('click', function() {
+    if (typeof ButtonMapping !== 'undefined') {
+      ButtonMapping.open();
+    }
+  });
+  $('#inputTestBtn').on('click', function() {
+    if (typeof InputTest !== 'undefined') {
+      InputTest.open();
+    }
+  });
+  $('#buttonCalibrationContinue').on('click', function() {
+    if (typeof ButtonMapping !== 'undefined') {
+      ButtonMapping.accept();
+    }
+  });
+  $('#buttonCalibrationCancel').on('click', function() {
+    if (typeof ButtonMapping !== 'undefined') {
+      ButtonMapping.back();
+    }
+  });
   $('.audioBackendMenu li').on('click', saveAudioBackend);
   $('.audioConfigMenu li').on('click', saveAudioConfiguration);
   $('.surroundQualityMenu li').on('click', saveSurroundQuality);
@@ -203,6 +224,7 @@ function attachListeners() {
   registerMenu('selectFramerate', Views.SelectFramerateMenu);
   registerMenu('selectBitrate', Views.SelectBitrateMenu);
   registerMenu('selectLanguage', Views.SelectLanguageMenu);
+  registerMenu('selectControllerType', Views.SelectControllerTypeMenu);
   registerMenu('selectAudioBackend', Views.SelectAudioBackendMenu);
   registerMenu('selectAudio', Views.SelectAudioMenu);
   registerMenu('selectSurroundQuality', Views.SelectSurroundQualityMenu);
@@ -3632,8 +3654,18 @@ var rumbleThrottle = RumbleThrottle.create({
 
 // Called by the native side for every rumble change of the host. The two motors arrive as 16 bit numbers: the high
 // frequency motor is the weak one and the low frequency motor is the strong one.
+function logRumbleSummaryIfDue() {
+  if (typeof rumbleThrottle !== 'undefined' && rumbleThrottle && typeof rumbleThrottle.takeLogSummary === 'function') {
+    var rumbleSummary = rumbleThrottle.takeLogSummary();
+    if (rumbleSummary) {
+      logDiagnostic(rumbleSummary);
+    }
+  }
+}
+
 function handleRumble(controllerNumber, lowFreqMotor, highFreqMotor) {
   rumbleThrottle.update(controllerNumber, highFreqMotor / 65535, lowFreqMotor / 65535);
+  logRumbleSummaryIfDue();
 }
 
 // The connection is up: write where the time of the start went
@@ -3667,6 +3699,9 @@ function showStreamMode() {
   // the system too, so that the bar of the system does not show over the stream. The main thread is watched for late timers
   VolumeControl.start(isVolumeBarEnabled());
   LagWatch.start();
+  if (typeof rumbleThrottle !== 'undefined' && rumbleThrottle && typeof rumbleThrottle.resetLogWindow === 'function') {
+    rumbleThrottle.resetLogWindow();
+  }
 
   // The native input thread reads the controllers during the stream, so the loop that polls them for menu
   // navigation only costs the main thread work. It resumes together with the app list.
@@ -3748,6 +3783,12 @@ function getSurroundAudioInfo(audioConfig) {
 function sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround) {
   if (typeof Module !== 'undefined' && Module && typeof Module.setNextStreamOptions === 'function') {
     Module.setNextStreamOptions(!!videoQos, !!audioQos, !!hdrMetadata, efficientSurround !== false);
+  }
+}
+
+function sendNextControllerOptions(controllerType, controllerMappings) {
+  if (typeof Module !== 'undefined' && Module && typeof Module.setNextControllerOptions === 'function') {
+    Module.setNextControllerOptions(String(controllerType || 'Auto'), String(controllerMappings || ''));
   }
 }
 
@@ -3985,6 +4026,9 @@ function cancelPendingStreamRetry(stayInCurrentView) {
   if (typeof stopAudioScheduler === 'function') {
     stopAudioScheduler();
   }
+  if (typeof rumbleThrottle !== 'undefined' && rumbleThrottle && typeof rumbleThrottle.stopAll === 'function') {
+    rumbleThrottle.stopAll();
+  }
   resetStreamLoadingUi();
   if (!stayInCurrentView) {
     var host = streamLaunchHost || api;
@@ -4008,6 +4052,9 @@ function endStreamRestart(restartKind, reason) {
   isInGame = false;
   if (typeof stopAudioScheduler === 'function') {
     stopAudioScheduler();
+  }
+  if (typeof rumbleThrottle !== 'undefined' && rumbleThrottle && typeof rumbleThrottle.stopAll === 'function') {
+    rumbleThrottle.stopAll();
   }
   resetStreamLoadingUi();
   if (restartKind === 'heldStart') {
@@ -4263,9 +4310,15 @@ function startGame(host, appID, restartKind) {
       const continuousAudio = $('#continuousAudioSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const gcPersist = $('#gcPersistSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const psEmulation = $('#psEmulationSwitch').parent().hasClass('is-checked') ? 1 : 0;
-      const psGamepadMask = (psEmulation && typeof getPlayStationGamepadMask === 'function')
-        ? getPlayStationGamepadMask(gamepadMask)
-        : 0;
+      const controllerType = ($('#selectControllerType').data('value') || 'Auto').toString();
+      const controllerMappings = (typeof ButtonMapping !== 'undefined' && ButtonMapping && typeof ButtonMapping.getSerialized === 'function')
+        ? ButtonMapping.getSerialized()
+        : '';
+      const psGamepadMask = controllerType === 'PlayStation'
+        ? (psEmulation ? gamepadMask : 0)
+        : (controllerType === 'Xbox' || controllerType === 'Nintendo')
+          ? 0
+          : ((psEmulation && typeof getPlayStationGamepadMask === 'function') ? getPlayStationGamepadMask(gamepadMask) : 0);
       const launchOptions = {
         appUuid: (appToStart && appToStart.uuid) ? appToStart.uuid : '',
         psGamepadMask: psGamepadMask,
@@ -4387,7 +4440,8 @@ function startGame(host, appID, restartKind) {
             }
             beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
               audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
-            sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround);
+            sendNextControllerOptions(controllerType, controllerMappings);
+          sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround);
             sendMessage('startRequest', [
               host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
               host.appVersion, host.gfeVersion, sessionUrl, codecModes,
@@ -4484,6 +4538,7 @@ function startGame(host, appID, restartKind) {
           }
           beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
             audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
+          sendNextControllerOptions(controllerType, controllerMappings);
           sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround);
           sendMessage('startRequest', [
             host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
@@ -5073,6 +5128,13 @@ function saveFlipXYfaceButtons() {
   }, 100);
 }
 
+function saveControllerType() {
+  var chosenType = $(this).data('value');
+  $('#selectControllerType').text($(this).text()).attr('data-value', chosenType).data('value', chosenType);
+  console.log('%c[index.js, saveControllerType]', 'color: green;', 'Saving controllerType value: ' + chosenType);
+  storeData('controllerType', chosenType, null);
+}
+
 function saveAudioBackend() {
   var chosenAudioBackend = $(this).data('value');
   $('#selectAudioBackend').text($(this).text()).attr('data-value', chosenAudioBackend).data('value', chosenAudioBackend);
@@ -5564,6 +5626,15 @@ function restoreDefaultsSettingsValues() {
   document.querySelector('#flipXYfaceButtonsBtn').MaterialSwitch.off();
   storeData('flipXYfaceButtons', defaultFlipXYfaceButtons, null);
 
+  const defaultControllerType = 'Auto';
+  $('#selectControllerType').text(typeof t === 'function' ? t('Auto') : 'Auto').attr('data-value', defaultControllerType).data('value', defaultControllerType);
+  storeData('controllerType', defaultControllerType, null);
+
+  if (typeof ButtonMapping !== 'undefined' && ButtonMapping) {
+    ButtonMapping.load(ButtonMapping.emptyMappings());
+    storeData('buttonMappings', ButtonMapping.emptyMappings(), null);
+  }
+
   const defaultAudioBackend = 'EMSS';
   $('#selectAudioBackend').text('EMSS').attr('data-value', defaultAudioBackend).data('value', defaultAudioBackend);
   storeData('audioBackend', defaultAudioBackend, null);
@@ -5920,6 +5991,26 @@ function loadUserDataCb() {
       document.querySelector('#flipXYfaceButtonsBtn').MaterialSwitch.off();
     } else {
       document.querySelector('#flipXYfaceButtonsBtn').MaterialSwitch.on();
+    }
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored controllerType preferences.');
+  getData('controllerType', function(previousValue) {
+    var ctype = previousValue.controllerType;
+    if (ctype !== 'Xbox' && ctype !== 'PlayStation' && ctype !== 'Nintendo') {
+      ctype = 'Auto';
+    }
+    $('.controllerTypeMenu li').each(function() {
+      if ($(this).data('value') === ctype) {
+        $('#selectControllerType').text($(this).text()).attr('data-value', ctype).data('value', ctype);
+      }
+    });
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored buttonMappings preferences.');
+  getData('buttonMappings', function(previousValue) {
+    if (typeof ButtonMapping !== 'undefined' && ButtonMapping && previousValue && previousValue.buttonMappings) {
+      ButtonMapping.load(previousValue.buttonMappings);
     }
   });
 
@@ -6890,6 +6981,9 @@ window.onload = onWindowLoad;
 // Log visibility changes and stop an active stream when the app goes to the background to prevent TV resource issues
 document.addEventListener('visibilitychange', function() {
   var isHidden = document.visibilityState === 'hidden';
+  if (typeof Module !== 'undefined' && Module && typeof Module.setPageHidden === 'function') {
+    Module.setPageHidden(isHidden);
+  }
   var details = 'Page visibility changed to ' + document.visibilityState + ' (stream active: ' + isInGame + ')';
 
   // Record when the page becomes hidden

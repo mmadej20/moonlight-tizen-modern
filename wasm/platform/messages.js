@@ -498,6 +498,7 @@ function handleMessage(msg) {
     const strongMagnitude = parseFloat(eventData[2]);
     // The same path as the numbers that the native side posts directly: the latest value, at most every 50 ms
     rumbleThrottle.update(gamepadIdx, weakMagnitude, strongMagnitude);
+    if (typeof logRumbleSummaryIfDue === 'function') { logRumbleSummaryIfDue(); }
   } else if (msg.indexOf('mouseEmulationOn') === 0) {
     // Show mouse emulation enable status as a notification
     snackbarLogLong('Mouse emulation is activated');

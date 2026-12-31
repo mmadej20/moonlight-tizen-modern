@@ -55,8 +55,8 @@ MoonlightInstance::MoonlightInstance()
     m_MouseLocked(false),
     m_MouseLastPosX(-1),
     m_MouseLastPosY(-1),
-    m_WaitingForAllModifiersUp(false),
-    m_AccumulatedTicks(0),
+    m_AccumulatedMilliTicks(0),
+    m_AccumulatedMilliTicksX(0),
     m_MouseDeltaX(0),
     m_MouseDeltaY(0),
     m_HttpThreadPoolSequence(0),
@@ -242,10 +242,12 @@ void* MoonlightInstance::InputThreadFunc(void* context) {
   GamepadPollSchedule schedule;
 
   while (me->m_Running.load()) {
-    if (schedule.ShouldPoll()) {
-      schedule.Polled(me->PollGamepads());
+    if (!me->m_PageHidden.load()) {
+      if (schedule.ShouldPoll()) {
+        schedule.Polled(me->PollGamepads());
+      }
+      me->ReportMouseMovement();
     }
-    me->ReportMouseMovement();
 
     // Poll every 5 ms
     usleep(5 * 1000);
@@ -401,11 +403,18 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   const bool audioQos = m_NextAudioQos;
   const bool hdrMetadata = m_NextHdrMetadata;
   const bool efficientSurround = m_NextEfficientSurround;
+  const std::string controllerType = std::move(m_NextControllerType);
+  const std::string controllerMappings = std::move(m_NextControllerMappings);
   m_NextVideoQos = true;
   m_NextAudioQos = true;
   m_NextHdrMetadata = false;
   m_NextEfficientSurround = true;
+  m_NextControllerType.clear();
+  m_NextControllerMappings.clear();
   m_EfficientSurround = efficientSurround;
+  m_ControllerType = controllerType;
+  m_ControllerMappings = controllerMappings;
+  SetControllerOptions(m_ControllerType, m_ControllerMappings);
 
   m_ConnectionCancelled.store(false);
   m_VideoSourceFailed.store(false);
@@ -890,6 +899,27 @@ void setNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata, bool e
   }
 }
 
+void MoonlightInstance::SetNextControllerOptions(std::string controllerType, std::string controllerMappings) {
+  m_NextControllerType = std::move(controllerType);
+  m_NextControllerMappings = std::move(controllerMappings);
+}
+
+void setNextControllerOptions(std::string controllerType, std::string controllerMappings) {
+  if (g_Instance) {
+    g_Instance->SetNextControllerOptions(std::move(controllerType), std::move(controllerMappings));
+  }
+}
+
+void MoonlightInstance::SetPageHidden(bool hidden) {
+  m_PageHidden.store(hidden);
+}
+
+void setPageHidden(bool hidden) {
+  if (g_Instance) {
+    g_Instance->SetPageHidden(hidden);
+  }
+}
+
 MessageResult stopStream() {
   PostToJs("Stopping the streaming session...");
   return g_Instance->StopStream();
@@ -965,6 +995,8 @@ EMSCRIPTEN_BINDINGS(handle_message) {
   emscripten::value_object<MessageResult>("MessageResult").field("type", &MessageResult::type).field("ret", &MessageResult::ret);
   emscripten::function("startStream", &startStream);
   emscripten::function("setNextStreamOptions", &setNextStreamOptions);
+  emscripten::function("setNextControllerOptions", &setNextControllerOptions);
+  emscripten::function("setPageHidden", &setPageHidden);
   emscripten::function("stopStream", &stopStream);
   emscripten::function("cancelRequest", &cancelRequest);
   emscripten::function("toggleStats", &toggleStats);
