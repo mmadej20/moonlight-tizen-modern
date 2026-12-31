@@ -18,7 +18,7 @@ char* g_CertHex;
 
 MessageResult MoonlightInstance::MakeCert() {
   CERT_KEY_PAIR certKeyPair = mkcert_generate();
-  if (!certKeyPair.x509 || !certKeyPair.pkey || !certKeyPair.p12) {
+  if (!certKeyPair.x509 || !certKeyPair.pkey) {
     mkcert_free(certKeyPair);
     return MessageResult::Reject(emscripten::val("Certificate generation failed"));
   }
@@ -107,6 +107,7 @@ LoadResult MoonlightInstance::LoadCert(const char* certStr, const char* keyStr) 
   for (size_t i = 0; i < certLength; i++) {
     sprintf(&nextCertHex[i * 2], "%02x", (unsigned char)certStr[i]);
   }
+  nextCertHex[certLength * 2] = '\0';
 
   X509* previousCert = g_Cert;
   EVP_PKEY* previousPrivateKey = g_PrivateKey;

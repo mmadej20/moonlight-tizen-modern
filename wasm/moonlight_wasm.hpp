@@ -36,13 +36,6 @@
 #include "samsung/html/html_media_element.h"
 #include "samsung/html/html_media_element_listener.h"
 
-// Uncomment this line to enable the profiling infrastructure
-// #define ENABLE_PROFILING 1
-
-// Use this define to choose the time threshold in milliseconds above
-// which a profiling message is printed
-#define PROFILING_MESSAGE_THRESHOLD 1
-
 #define DR_FLAG_FORCE_SW_DECODE 0x01
 
 // These will mostly be I/O bound so we'll create
@@ -154,15 +147,6 @@ class MoonlightInstance {
   void OnConnectionStarted(uint32_t error);
   void StopConnection(int errorCode);
   OperationOutcome CloseMediaSource();
-
-  static uint32_t ProfilerGetPackedMillis();
-  static uint64_t ProfilerGetMillis();
-  static uint64_t ProfilerUnpackTime(uint32_t packedTime);
-  static void ProfilerPrintPackedDelta(const char* message, uint32_t packedTimeA, uint32_t packedTimeB);
-  static void ProfilerPrintDelta(const char* message, uint64_t timeA, uint64_t timeB);
-  static void ProfilerPrintPackedDeltaFromNow(const char* message, uint32_t packedTime);
-  static void ProfilerPrintDeltaFromNow(const char* message, uint64_t time);
-  static void ProfilerPrintWarning(const char* message);
 
   static void* ConnectionThreadFunc(void* context);
   static void* InputThreadFunc(void* context);

@@ -45,7 +45,14 @@ with tempfile.TemporaryDirectory(prefix='moonlight-native-') as output:
     extra = {
         'http_context_tests': ['libgamestream/http_context.c'],
         'http_buffer_tests': ['libgamestream/http_buffer.c'],
+        'mkcert_tests': ['libgamestream/mkcert.c', '-Wno-deprecated-declarations', '-lcrypto'],
         'pairing_hex_tests': ['libgamestream/hex_utils.c'],
+        'pairing_verification_tests': [
+            'libgamestream/pairing.c', 'libgamestream/mkcert.c',
+            'libgamestream/hex_utils.c', 'libgamestream/http_buffer.c',
+            'libgamestream/http_context.c',
+            '-Wno-deprecated-declarations', '-Wno-sign-compare', '-lcrypto'
+        ],
         'request_registry_tests': [compile_c('libgamestream/http_context.c')],
         'diagnostic_log_tests': ['wasm/diagnostic_log.cpp'],
         'web_audio_decode_tests': ['-Iopus/include', '-lopus'],

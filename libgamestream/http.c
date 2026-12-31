@@ -97,7 +97,6 @@ static int http_request_impl(const char* url, const char* ppkstr,
 
   curl_error[0] = '\0';
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_error);
-  curl_easy_setopt(curl, CURLOPT_CAINFO, "/curl/ca-bundle.crt");
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, _write_curl);
   if (is_post) {
     // Vibepollo power-action endpoints require POST with an empty body and return XML error details on 4xx.
@@ -124,42 +123,64 @@ static int http_request_impl(const char* url, const char* ppkstr,
   curl_easy_setopt(curl, CURLOPT_SSL_ENABLE_ALPN, 0L);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, data);
 
-  const char* bracket_start = strchr(url, '[');
-  const char* bracket_end = strchr(url, ']');
+  // Only interpret brackets as an IPv6 literal when they wrap the host right after http:// or https://.
+  const char* bracket_start = NULL;
+  const char* bracket_end = NULL;
+  const char* host = NULL;
+  if (strncmp(url, "http://", 7) == 0) {
+    host = url + 7;
+  } else if (strncmp(url, "https://", 8) == 0) {
+    host = url + 8;
+  }
+  if (host != NULL && host[0] == '[') {
+    bracket_start = host;
+    bracket_end = host + strcspn(host, "]/?#");
+    if (*bracket_end != ']') {
+      bracket_end = NULL;
+    }
+  }
 
-  if (bracket_start != NULL && bracket_end != NULL && bracket_end > bracket_start) {
-    int ipv6_len = bracket_end - bracket_start - 1;
+  if (bracket_start != NULL && bracket_end != NULL && bracket_end > bracket_start + 1) {
+    size_t ipv6_len = (size_t)(bracket_end - bracket_start - 1);
     char ipv6_raw[128] = {0};
     if (ipv6_len < sizeof(ipv6_raw)) {
-      strncpy(ipv6_raw, bracket_start + 1, ipv6_len);
+      memcpy(ipv6_raw, bracket_start + 1, ipv6_len);
+      ipv6_raw[ipv6_len] = '\0';
+
+      const char* port_and_path = bracket_end + 1;
+      size_t scheme_len = (size_t)(bracket_start - url);
+      char scheme[32] = {0};
+      if (scheme_len < sizeof(scheme)) {
+        memcpy(scheme, url, scheme_len);
+        scheme[scheme_len] = '\0';
+      }
+
+      int port = 80;
+      if (port_and_path[0] == ':') {
+        port = atoi(port_and_path + 1);
+      } else if (strncmp(scheme, "https://", 8) == 0) {
+        port = 443;
+      }
+
+      const char* dummy_host = "moonlight-ipv6-host";
+      rewritten_url = malloc(strlen(url) + strlen(dummy_host) + 1);
+      resolve_string = malloc(strlen(dummy_host) + strlen(ipv6_raw) + 32);
+      if (rewritten_url == NULL || resolve_string == NULL) {
+        ret = GS_OUT_OF_MEMORY;
+        goto cleanup;
+      }
+      sprintf(rewritten_url, "%s%s%s", scheme, dummy_host, port_and_path);
+      sprintf(resolve_string, "%s:%d:%s", dummy_host, port, ipv6_raw);
+
+      resolve_list = curl_slist_append(NULL, resolve_string);
+      if (resolve_list == NULL) {
+        ret = GS_OUT_OF_MEMORY;
+        goto cleanup;
+      }
+      curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve_list);
+
+      real_url = rewritten_url;
     }
-    
-    const char* port_and_path = bracket_end + 1;
-    
-    int scheme_len = bracket_start - url;
-    char scheme[32] = {0};
-    if (scheme_len < sizeof(scheme)) {
-      strncpy(scheme, url, scheme_len);
-    }
-
-    int port = 80;
-    if (port_and_path[0] == ':') {
-      port = atoi(port_and_path + 1);
-    } else if (strncmp(scheme, "https://", 8) == 0) {
-      port = 443;
-    }
-
-    const char* dummy_host = "moonlight-ipv6-host";
-    rewritten_url = malloc(strlen(url) + strlen(dummy_host) + 1);
-    sprintf(rewritten_url, "%s%s%s", scheme, dummy_host, port_and_path);
-
-    resolve_string = malloc(strlen(dummy_host) + strlen(ipv6_raw) + 32);
-    sprintf(resolve_string, "%s:%d:%s", dummy_host, port, ipv6_raw);
-
-    resolve_list = curl_slist_append(NULL, resolve_string);
-    curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve_list);
-    
-    real_url = rewritten_url;
   }
 
   curl_easy_setopt(curl, CURLOPT_URL, real_url);

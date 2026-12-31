@@ -40,6 +40,7 @@ const expectedJavaScriptSuites = [
   'tests/remote_controller_tests.js',
   'tests/rumble_throttle_tests.js',
   'tests/rumble_wiring_tests.js',
+  'tests/security_hardening_tests.js',
   'tests/settings_screen_tests.js',
   'tests/start_responsiveness_wiring_tests.js',
   'tests/start_timeline_tests.js',

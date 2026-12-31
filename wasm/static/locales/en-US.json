@@ -275,6 +275,8 @@
   "This dialog will close once the pairing is complete.": "This dialog will close once the pairing is complete.",
   "Error: %1$s is currently busy!<br><br>You must stop the running app in order to pair with the host.": "Error: %1$s is currently busy!<br><br>You must stop the running app in order to pair with the host.",
   "Error: Failed to pair with %1$s.<br><br>Please, try pairing with the host again.": "Error: Failed to pair with %1$s.<br><br>Please, try pairing with the host again.",
+  "Error: Wrong PIN for %1$s.<br><br>Check the PIN you entered on the host and try pairing again.": "Error: Wrong PIN for %1$s.<br><br>Check the PIN you entered on the host and try pairing again.",
+  "Moonlight could not create its pairing certificate. Please restart Moonlight.": "Moonlight could not create its pairing certificate. Please restart Moonlight.",
   "Sending a Wake-on-LAN request to %1$s...": "Sending a Wake-on-LAN request to %1$s...",
   "Wake-on-LAN request sent to %1$s.": "Wake-on-LAN request sent to %1$s.",
   "Waiting for the host PC to wake up and connect to the network...": "Waiting for the host PC to wake up and connect to the network...",

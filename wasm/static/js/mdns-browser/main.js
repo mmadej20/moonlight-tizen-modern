@@ -19,6 +19,39 @@
  * re-enable the original findNvService() and replace this function with a
  * call to sendMessage('startMdnsDiscovery').
  */
+function _isValidDiscoveredUid(serverUid) {
+  if (typeof isValidServerUid === 'function') {
+    return isValidServerUid(serverUid);
+  }
+  return typeof serverUid === 'string' &&
+    /^[A-Za-z0-9_-]{1,64}$/.test(serverUid) &&
+    !(serverUid in Object.prototype);
+}
+
+function moveKnownHostTo(knownHost, discoveredAddress) {
+  var previousAddress = knownHost.address;
+  var uid = knownHost.serverUid;
+  return knownHost.refreshServerInfoAtAddress(discoveredAddress).then(function() {
+    if ((typeof removedHostUids !== 'undefined' && Object.prototype.hasOwnProperty.call(removedHostUids, uid) && removedHostUids[uid]) ||
+        (typeof hosts !== 'undefined' && hosts[uid] !== knownHost)) {
+      return false;
+    }
+    console.log('%c[main.js, moveKnownHostTo]', 'color: gray;', 'Updating address for paired server UID:', uid, 'from', previousAddress, 'to', discoveredAddress, '(verified over HTTPS with pinned key)');
+    var urlAddr = typeof formatAddressForUrl === 'function' ? formatAddressForUrl(discoveredAddress) : discoveredAddress;
+    knownHost.address = discoveredAddress;
+    knownHost._baseUrlHttps = 'https://' + urlAddr + ':' + knownHost.httpsPort;
+    knownHost._baseUrlHttp = 'http://' + urlAddr + ':' + knownHost.httpPort;
+    if (typeof knownHost.updateExternalAddressIP4 === 'function') {
+      knownHost.updateExternalAddressIP4();
+    }
+    saveHosts();
+    return true;
+  }, function(error) {
+    console.warn('%c[main.js, moveKnownHostTo]', 'color: gray;', 'Warning: Device at ' + discoveredAddress + ' claimed paired server UID ' + uid + ' but failed pinned HTTPS verification (' + error + '). Keeping ' + previousAddress + '.');
+    return false;
+  });
+}
+
 function findNvService(ipString, isCurrentScan) {
   // Discovery is IPv4-only: Tizen has no mDNS/NetBIOS/local DNS to resolve
   // .local hostnames, and the HTTP subnet scanner only produces IPv4 addresses.
@@ -39,32 +72,41 @@ function findNvService(ipString, isCurrentScan) {
     if (!returnedDiscoveredHost.online) {
       return;
     }
+    var uid = returnedDiscoveredHost.serverUid;
+    if (!_isValidDiscoveredUid(uid)) {
+      console.warn('%c[main.js, findNvService]', 'color: gray;', 'Warning: Ignoring discovered host with invalid server UID.');
+      return;
+    }
     // A discovery request may finish after the user deletes this host. Keep the
     // deletion authoritative for the rest of the current app session.
-    if (removedHostUids[returnedDiscoveredHost.serverUid]) {
+    if (Object.prototype.hasOwnProperty.call(removedHostUids, uid) && removedHostUids[uid]) {
       return;
     }
     // Check if the host is already known by its server UID
-    if (hosts[returnedDiscoveredHost.serverUid] != null) {
+    if (Object.prototype.hasOwnProperty.call(hosts, uid) && hosts[uid] != null) {
+      var knownHost = hosts[uid];
       // Host already known — update its stored IP if it has changed
-      var existingAddress = hosts[returnedDiscoveredHost.serverUid].address;
+      var existingAddress = knownHost.address;
       // Also check if the base URL is out of sync or stale compared to the discovered host
-      var existingBaseUrl = hosts[returnedDiscoveredHost.serverUid]._baseUrlHttps;
+      var existingBaseUrl = knownHost._baseUrlHttps;
       if (existingAddress !== returnedDiscoveredHost.address || existingBaseUrl !== returnedDiscoveredHost._baseUrlHttps) {
         var isIpv4 = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(existingAddress);
         // Do not overwrite IPv6 or DNS addresses if they are currently online
-        if (!isIpv4 && hosts[returnedDiscoveredHost.serverUid].online && existingBaseUrl === returnedDiscoveredHost._baseUrlHttps) {
+        if (!isIpv4 && knownHost.online && existingBaseUrl === returnedDiscoveredHost._baseUrlHttps) {
           console.log('%c[main.js, findNvService]', 'color: gray;', 'Keeping existing non-IPv4 address since it is online:', existingAddress);
+        } else if (knownHost.paired && knownHost.ppkstr && typeof knownHost.refreshServerInfoAtAddress === 'function') {
+          // A paired host must prove its pinned TLS key at the newly discovered IP before we update its address.
+          moveKnownHostTo(knownHost, returnedDiscoveredHost.address);
         } else {
           // Update the stored address to the newly discovered IPv4 address
-          console.log('%c[main.js, findNvService]', 'color: gray;', 'Updating address for server UID:', returnedDiscoveredHost.serverUid, 'from', existingAddress, 'to', returnedDiscoveredHost.address);
-          hosts[returnedDiscoveredHost.serverUid].address = returnedDiscoveredHost.address;
-          hosts[returnedDiscoveredHost.serverUid].localAddress = returnedDiscoveredHost.localAddress;
-          hosts[returnedDiscoveredHost.serverUid]._baseUrlHttp = returnedDiscoveredHost._baseUrlHttp;
-          hosts[returnedDiscoveredHost.serverUid]._baseUrlHttps = returnedDiscoveredHost._baseUrlHttps;
+          console.log('%c[main.js, findNvService]', 'color: gray;', 'Updating address for server UID:', uid, 'from', existingAddress, 'to', returnedDiscoveredHost.address);
+          knownHost.address = returnedDiscoveredHost.address;
+          knownHost.localAddress = returnedDiscoveredHost.localAddress;
+          knownHost._baseUrlHttp = returnedDiscoveredHost._baseUrlHttp;
+          knownHost._baseUrlHttps = returnedDiscoveredHost._baseUrlHttps;
           updateMacAddress(returnedDiscoveredHost);
-          if (typeof hosts[returnedDiscoveredHost.serverUid].updateExternalAddressIP4 === 'function') {
-            hosts[returnedDiscoveredHost.serverUid].updateExternalAddressIP4();
+          if (typeof knownHost.updateExternalAddressIP4 === 'function') {
+            knownHost.updateExternalAddressIP4();
           }
           saveHosts();
         }

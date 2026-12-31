@@ -1118,10 +1118,13 @@ function pairingDialog(nvhttpHost, onSuccess, onFailure) {
     // Find the existing overlay and dialog elements
     var pairingOverlay = document.querySelector('#pairingDialogOverlay');
     var pairingDialog = document.querySelector('#pairingDialog');
-    var randomNumber = String('0000' + (Math.random() * 10000 | 0)).slice(-4);
+    var pinValue = (typeof cryptoRand === 'function' && typeof window !== 'undefined' && window.crypto && typeof window.crypto.getRandomValues === 'function')
+      ? cryptoRand(10000)
+      : (Math.random() * 10000 | 0);
+    var randomNumber = String('0000' + pinValue).slice(-4);
 
     // Rollback to 'Cancel' button text when opening
-    $('#cancelPairing').text('Cancel');
+    $('#cancelPairing').text(t('Cancel'));
 
     // Change the dialog text element to include the random PIN number
     $('#pairingDialogText').html(
@@ -1179,11 +1182,13 @@ function pairingDialog(nvhttpHost, onSuccess, onFailure) {
       console.error('%c[index.js, pairingDialog]', 'color: green;', 'Error: Failed API object:\n', nvhttpHost, '\n' + nvhttpHost.toString()); // Logging both object (for console) and toString-ed object (for text logs)
       snackbarLog('Failed to pair with %1$s', nvhttpHost.hostname);
       // Keep the modal opened, but change the button for "Close"
-      $('#cancelPairing').text('Close');
+      $('#cancelPairing').text(t('Close'));
 
       // If the host is already in a streaming session or failed during pairing,
       // change the dialog text element to include the hostname and display the returned error message
-      if (nvhttpHost.currentGame != 0) {
+      if (String(failedPairing) === '-10') {
+        $('#pairingDialogText').html(t('Error: Wrong PIN for %1$s.<br><br>Check the PIN you entered on the host and try pairing again.', escapeHTML(nvhttpHost.hostname)));
+      } else if (nvhttpHost.currentGame != 0) {
         $('#pairingDialogText').html(t('Error: %1$s is currently busy!<br><br>You must stop the running app in order to pair with the host.', escapeHTML(nvhttpHost.hostname)));
       } else {
         $('#pairingDialogText').html(t('Error: Failed to pair with %1$s.<br><br>Please, try pairing with the host again.', escapeHTML(nvhttpHost.hostname)));
@@ -1676,6 +1681,10 @@ function deleteHostDialog(host) {
     $('#host-container-' + host.serverUid).remove();
     // Stop background polling for removed host
     endBackgroundPollingOfHost(host);
+    // Clean up cached box art and Smart Hub preview files for the removed host
+    if (typeof host.clearBoxArt === 'function') {
+      Promise.resolve(host.clearBoxArt()).catch(function() {});
+    }
     // Remove the host from the hosts object
     removedHostUids[host.serverUid] = true;
     delete hosts[host.serverUid];
@@ -1741,6 +1750,10 @@ function deleteAllHostsDialog() {
           var host = hosts[serverUid];
           // Remove the host container from the grid
           $('#host-container-' + host.serverUid).remove();
+          // Clean up cached box art and Smart Hub preview files for each removed host
+          if (typeof host.clearBoxArt === 'function') {
+            Promise.resolve(host.clearBoxArt()).catch(function() {});
+          }
           // Remove the host from the hosts object
           removedHostUids[host.serverUid] = true;
           delete hosts[host.serverUid];
@@ -5505,7 +5518,9 @@ function loadHTTPCerts() {
 function loadHTTPCertsCb() {
   console.log('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Load the HTTP certificate and unique ID if they are already available.');
   getData('cert', function(savedCert) {
-    if (savedCert.cert != null) { // We have a saved cert
+    if (savedCert && savedCert.cert &&
+        typeof savedCert.cert.cert === 'string' && savedCert.cert.cert &&
+        typeof savedCert.cert.privateKey === 'string' && savedCert.cert.privateKey) { // We have a valid saved cert
       pairingCert = savedCert.cert;
     }
 
@@ -5520,23 +5535,25 @@ function loadHTTPCertsCb() {
       if (!pairingCert) { // We couldn't load a cert. Let's attempt to generate a new one.
         console.warn('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Warning: Local certificate not found! Generating a new one...');
         sendMessage('makeCert', []).then(function(cert) {
+          if (!cert || !cert.cert || !cert.privateKey) {
+            throw new Error('Generated pairing certificate is incomplete');
+          }
           storeData('cert', cert, null);
           pairingCert = cert;
-          console.info('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Generated new certificate: ', cert);
-        }, function(failedCert) {
-          console.error('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Error: Failed to generate a new certificate! Returned error was: \n', failedCert + '!');
-        }).then(function(ret) {
-          sendMessage('httpInit', [pairingCert.cert, pairingCert.privateKey, myUniqueid]).then(function(ret) {
-            restoreUiAfterWasmLoad();
-          }, function(failedInit) {
-            console.error('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Error: Failed HTTP initialization! Returned error was: ', failedInit + '!');
-          });
+          console.info('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Generated new certificate.');
+          return sendMessage('httpInit', [pairingCert.cert, pairingCert.privateKey, myUniqueid]);
+        }).then(function() {
+          restoreUiAfterWasmLoad();
+        }, function(failedCertOrInit) {
+          console.error('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Error: Failed certificate generation or HTTP initialization! Returned error was: ', failedCertOrInit + '!');
+          $('#wasmSpinnerMessage').text(t('Moonlight could not create its pairing certificate. Please restart Moonlight.'));
         });
       } else {
         sendMessage('httpInit', [pairingCert.cert, pairingCert.privateKey, myUniqueid]).then(function(ret) {
           restoreUiAfterWasmLoad();
         }, function(failedInit) {
           console.error('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Error: Failed HTTP initialization! Returned error was: ', failedInit + '!');
+          $('#wasmSpinnerMessage').text(t('Moonlight could not create its pairing certificate. Please restart Moonlight.'));
         });
       }
 
@@ -5544,13 +5561,30 @@ function loadHTTPCertsCb() {
       getData('hosts', function(previousValue) {
         hosts = previousValue.hosts != null ? previousValue.hosts : {};
         for (var hostUID in hosts) { // Programmatically add each new host
+          if (!Object.prototype.hasOwnProperty.call(hosts, hostUID)) {
+            continue;
+          }
+          if ((typeof isValidServerUid === 'function' && !isValidServerUid(hostUID)) ||
+              !hosts[hostUID] || typeof hosts[hostUID] !== 'object') {
+            console.warn('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Warning: Skipping stored host with invalid server UID.');
+            delete hosts[hostUID];
+            continue;
+          }
           var revivedHost = new NvHTTP(hosts[hostUID].address, myUniqueid, hosts[hostUID].userEnteredAddress, hosts[hostUID].macAddress);
           Object.assign(revivedHost, hosts[hostUID]);
           revivedHost._memCachedApplist = null; // Prevent using the app list cache from a previous session
+          // Reset transient runtime fields so serialized null poll callbacks never stall future polling
+          revivedHost._pollCompletionCallbacks = [];
+          revivedHost._pollCount = 0;
+          revivedHost._consecutivePollFailures = 0;
+          revivedHost._pairingRequest = null;
+          revivedHost._pairingGeneration = 0;
+          revivedHost.currentGame = 0;
+          revivedHost.currentGameUuid = '';
           revivedHost.httpPort = hosts[hostUID].httpPort || ((hosts[hostUID].httpsPort || 47984) + 5);
           revivedHost.httpsPort = hosts[hostUID].httpsPort || (revivedHost.httpPort - 5);
           revivedHost.externalPort = hosts[hostUID].externalPort || revivedHost.httpPort;
-          revivedHost.serverUid = hosts[hostUID].serverUid;
+          revivedHost.serverUid = hostUID;
           revivedHost.externalIP = hosts[hostUID].externalIP;
           revivedHost.hostname = hosts[hostUID].hostname;
           revivedHost.ppkstr = hosts[hostUID].ppkstr;

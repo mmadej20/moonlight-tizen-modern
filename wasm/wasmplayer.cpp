@@ -11,8 +11,6 @@
 #include <mutex>
 #include <thread>
 
-#include <h264_stream.h>
-
 #include <assert.h>
 #include <pthread.h>
 

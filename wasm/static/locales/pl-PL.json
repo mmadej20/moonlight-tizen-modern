@@ -275,6 +275,8 @@
   "This dialog will close once the pairing is complete.": "To okno zamknie się po zakończeniu parowania.",
   "Error: %1$s is currently busy!<br><br>You must stop the running app in order to pair with the host.": "Błąd: %1$s jest zajęty!<br><br>Aby sparować z hostem, zakończ uruchomioną aplikację.",
   "Error: Failed to pair with %1$s.<br><br>Please, try pairing with the host again.": "Błąd: nie udało się sparować z %1$s.<br><br>Spróbuj sparować z hostem jeszcze raz.",
+  "Error: Wrong PIN for %1$s.<br><br>Check the PIN you entered on the host and try pairing again.": "Błąd: nieprawidłowy kod PIN dla %1$s.<br><br>Sprawdź kod PIN wpisany na hoście i spróbuj sparować ponownie.",
+  "Moonlight could not create its pairing certificate. Please restart Moonlight.": "Moonlight nie mógł utworzyć certyfikatu parowania. Uruchom Moonlight ponownie.",
   "Sending a Wake-on-LAN request to %1$s...": "Wysyłanie żądania Wake-on-LAN do %1$s...",
   "Wake-on-LAN request sent to %1$s.": "Wysłano żądanie Wake-on-LAN do %1$s.",
   "Waiting for the host PC to wake up and connect to the network...": "Czekam, aż komputer się obudzi i połączy z siecią...",

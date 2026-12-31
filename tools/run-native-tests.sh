@@ -30,12 +30,14 @@ for t in tests/*_tests.cpp tests/*_tests.c; do
     *.cpp) cc=(g++ -std=c++17 -pthread) ;;
     *.c)   cc=(gcc -std=c11 -pthread) ;;
   esac
-  extra=()
+  extra=(); libs=(); extra_cflags=()
   case "$name" in
-    diagnostic_log_tests) extra=(wasm/diagnostic_log.cpp) ;;
-    http_buffer_tests)    extra=(libgamestream/http_buffer.c) ;;
-    http_context_tests)   extra=(libgamestream/http_context.c) ;;
-    pairing_hex_tests)    extra=(libgamestream/hex_utils.c) ;;
+    diagnostic_log_tests)       extra=(wasm/diagnostic_log.cpp) ;;
+    http_buffer_tests)          extra=(libgamestream/http_buffer.c) ;;
+    http_context_tests)         extra=(libgamestream/http_context.c) ;;
+    mkcert_tests)               extra=(libgamestream/mkcert.c); libs=(-lcrypto); extra_cflags=(-Wno-deprecated-declarations) ;;
+    pairing_hex_tests)          extra=(libgamestream/hex_utils.c) ;;
+    pairing_verification_tests) extra=(libgamestream/pairing.c libgamestream/mkcert.c libgamestream/hex_utils.c libgamestream/http_buffer.c libgamestream/http_context.c); libs=(-lcrypto); extra_cflags=(-Wno-deprecated-declarations -Wno-sign-compare) ;;
   esac
 
   # C sources are compiled separately as C so they can be linked into C++ suites.
@@ -45,14 +47,14 @@ for t in tests/*_tests.cpp tests/*_tests.c; do
     case "$e" in
       *.c)
         o="$OUT/$(basename "$e" .c).o"
-        gcc -std=gnu11 -pthread -fsanitize=address,undefined -I. -c "$e" -o "$o" 2>>"$OUT/$name.build.log" || ok=0
+        gcc -std=gnu11 -pthread -fsanitize=address,undefined "${extra_cflags[@]}" -I. -c "$e" -o "$o" 2>>"$OUT/$name.build.log" || ok=0
         cobjs+=("$o") ;;
       *) cppsrcs+=("$e") ;;
     esac
   done
 
-  if [ $ok = 1 ] && "${cc[@]}" -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -I. \
-       "$t" "${cppsrcs[@]}" "${cobjs[@]}" -o "$OUT/$name" 2>>"$OUT/$name.build.log"; then
+  if [ $ok = 1 ] && "${cc[@]}" -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer "${extra_cflags[@]}" -I. \
+       "$t" "${cppsrcs[@]}" "${cobjs[@]}" "${libs[@]}" -o "$OUT/$name" 2>>"$OUT/$name.build.log"; then
     if "$OUT/$name" >"$OUT/$name.run.log" 2>&1; then echo "PASS  $name"; pass=$((pass+1))
     else echo "FAIL(run)   $name (see $OUT/$name.run.log)"; fail=$((fail+1)); fi
   else

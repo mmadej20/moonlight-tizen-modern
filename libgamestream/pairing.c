@@ -30,6 +30,7 @@
 #include <string.h>
 #include <openssl/sha.h>
 #include <openssl/aes.h>
+#include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <openssl/evp.h>
 #include <openssl/x509.h>
@@ -166,18 +167,65 @@ cleanup:
     return result;
 }
 
+#define PAIRING_SIGNATURE_MIN_BYTES 64
+#define PAIRING_SIGNATURE_MAX_BYTES 512
+
+static int pairing_hash_length(int serverMajorVersion) {
+    return serverMajorVersion >= 7 ? 32 : 20;
+}
+
 static bool verifySignature(const unsigned char *data, int dataLength, unsigned char *signature, int signatureLength, X509 *cert) {
     EVP_PKEY* pubKey = X509_get_pubkey(cert);
-    EVP_MD_CTX *mdctx = NULL;
-    mdctx = EVP_MD_CTX_create();
-    EVP_DigestVerifyInit(mdctx, NULL, EVP_sha256(), NULL, pubKey);
-    EVP_DigestVerifyUpdate(mdctx, data, dataLength);
-    int result = EVP_DigestVerifyFinal(mdctx, signature, signatureLength);
+    if (pubKey == NULL)
+        return false;
+    EVP_MD_CTX *mdctx = EVP_MD_CTX_create();
+    if (mdctx == NULL) {
+        EVP_PKEY_free(pubKey);
+        return false;
+    }
+    int ok = EVP_DigestVerifyInit(mdctx, NULL, EVP_sha256(), NULL, pubKey) == 1 &&
+             EVP_DigestVerifyUpdate(mdctx, data, (size_t)dataLength) == 1 &&
+             EVP_DigestVerifyFinal(mdctx, signature, (size_t)signatureLength) > 0;
 
     EVP_PKEY_free(pubKey);
     EVP_MD_CTX_destroy(mdctx);
-    
-    return result > 0;
+
+    return ok != 0;
+}
+
+static int verify_server_challenge_response(int serverMajorVersion,
+                                            const unsigned char *client_challenge,
+                                            X509 *server_cert,
+                                            const unsigned char *server_secret,
+                                            const unsigned char *response,
+                                            size_t response_length) {
+    const int hash_length = pairing_hash_length(serverMajorVersion);
+    const ASN1_BIT_STRING *signature = NULL;
+    unsigned char expected[EVP_MAX_MD_SIZE];
+    unsigned int expected_length = 0;
+    int ok;
+
+    if (response_length < (size_t)hash_length + 16)
+        return GS_INVALID;
+
+    X509_get0_signature(&signature, NULL, server_cert);
+    if (signature == NULL || signature->data == NULL || signature->length <= 0)
+        return GS_INVALID;
+
+    EVP_MD_CTX *ctx = EVP_MD_CTX_create();
+    if (ctx == NULL)
+        return GS_OUT_OF_MEMORY;
+    ok = EVP_DigestInit_ex(ctx, serverMajorVersion >= 7 ? EVP_sha256() : EVP_sha1(), NULL) == 1 &&
+         EVP_DigestUpdate(ctx, client_challenge, 16) == 1 &&
+         EVP_DigestUpdate(ctx, signature->data, (size_t)signature->length) == 1 &&
+         EVP_DigestUpdate(ctx, server_secret, 16) == 1 &&
+         EVP_DigestFinal_ex(ctx, expected, &expected_length) == 1 &&
+         expected_length == (unsigned int)hash_length;
+    EVP_MD_CTX_destroy(ctx);
+    if (!ok)
+        return GS_FAILED;
+
+    return CRYPTO_memcmp(expected, response, (size_t)hash_length) == 0 ? GS_OK : GS_PIN_WRONG;
 }
 
 X509* get_cert(PHTTP_DATA data) {
@@ -211,14 +259,24 @@ X509* get_cert(PHTTP_DATA data) {
 
 static char* x509_to_curl_ppk_string(X509* x509) {
     BIO* bio = BIO_new(BIO_s_mem());
+    if (bio == NULL)
+        return NULL;
 
     // Get x509 public key alone in DER format
     EVP_PKEY* pubkey = X509_get_pubkey(x509);
-    i2d_PUBKEY_bio(bio, pubkey);
+    if (pubkey == NULL || i2d_PUBKEY_bio(bio, pubkey) != 1) {
+        EVP_PKEY_free(pubkey);
+        BIO_free(bio);
+        return NULL;
+    }
     EVP_PKEY_free(pubkey);
 
-    BUF_MEM* mem;
+    BUF_MEM* mem = NULL;
     BIO_get_mem_ptr(bio, &mem);
+    if (mem == NULL || mem->data == NULL || mem->length == 0) {
+        BIO_free(bio);
+        return NULL;
+    }
 
     // SHA256 hash the resulting DER string
     unsigned char pubkeyhash[32];
@@ -228,19 +286,29 @@ static char* x509_to_curl_ppk_string(X509* x509) {
     // Base64-encode the resulting SHA256 hash
     bio = BIO_new(BIO_s_mem());
     BIO* b64 = BIO_new(BIO_f_base64());
+    if (bio == NULL || b64 == NULL) {
+        BIO_free(bio);
+        BIO_free(b64);
+        return NULL;
+    }
     bio = BIO_push(b64, bio);
     BIO_set_flags(bio, BIO_FLAGS_BASE64_NO_NL);
     BIO_write(bio, pubkeyhash, sizeof(pubkeyhash));
-    BIO_flush(bio);
+    if (BIO_flush(bio) != 1) {
+        BIO_free_all(bio);
+        return NULL;
+    }
 
     BIO_get_mem_ptr(bio, &mem);
 
     // Assemble the final curl PPK string
     const char* prefix = "sha256//";
     char* ret = malloc(strlen(prefix) + mem->length + 1);
-    memcpy(ret, prefix, strlen(prefix));
-    memcpy(&ret[strlen(prefix)], mem->data, mem->length);
-    ret[strlen(prefix) + mem->length] = 0;
+    if (ret != NULL) {
+        memcpy(ret, prefix, strlen(prefix));
+        memcpy(&ret[strlen(prefix)], mem->data, mem->length);
+        ret[strlen(prefix) + mem->length] = 0;
+    }
 
     BIO_free_all(bio);
 
@@ -290,6 +358,25 @@ int gs_unpair(const char* address, unsigned short httpPort) {
   return ret;
 }
 
+// Force Sunshine to tear down its pending pairing session after a wrong PIN without leaking our signed secret.
+static void abandon_pairing_session(const char* host_for_url, unsigned short httpPort,
+                                    HTTP_REQUEST_CONTEXT* request_context, PHTTP_DATA data) {
+  unsigned char random_secret[16 + 256];
+  char random_secret_hex[(16 + 256) * 2 + 1];
+  char url[4096];
+  HTTP_REQUEST_CONTEXT abandon_context;
+
+  if (http_request_is_cancelled(request_context))
+    return;
+  if (RAND_bytes(random_secret, sizeof(random_secret)) != 1)
+    return;
+
+  http_request_context_init(&abandon_context, 3000, 5000, 2, 1);
+  bytes_to_hex(random_secret, random_secret_hex, sizeof(random_secret));
+  snprintf(url, sizeof(url), "http://%s:%u/pair?uniqueid=%s&devicename=roth&updateState=1&clientpairingsecret=%s", host_for_url, httpPort, g_UniqueId, random_secret_hex);
+  http_request(url, NULL, &abandon_context, data);
+}
+
 int gs_pair(int serverMajorVersion, const char* address,
             unsigned short httpPort, const char* pin,
             HTTP_REQUEST_CONTEXT* request_context,
@@ -301,12 +388,15 @@ int gs_pair(int serverMajorVersion, const char* address,
   size_t s_len = 0;
   char url[4096];
   unsigned short sanitizedHttpPort = sanitize_http_port(httpPort);
-  if (request_context == NULL || curl_ppk_string == NULL)
+  if (request_context == NULL || curl_ppk_string == NULL || address == NULL)
     return GS_INVALID;
   *curl_ppk_string = NULL;
+  if (pin == NULL || strlen(pin) != 4)
+    return GS_INVALID;
   unsigned char salt_data[16];
   char salt_hex[33];
-  RAND_bytes(salt_data, 16);
+  if (RAND_bytes(salt_data, 16) != 1)
+    return GS_FAILED;
   bytes_to_hex(salt_data, salt_hex, 16);
 
   char host_for_url[256];
@@ -341,7 +431,7 @@ int gs_pair(int serverMajorVersion, const char* address,
   memcpy(salt_pin, salt_data, 16);
   memcpy(salt_pin+16, pin, 4);
 
-  int hash_length = serverMajorVersion >= 7 ? 32 : 20;
+  int hash_length = pairing_hash_length(serverMajorVersion);
   if (serverMajorVersion >= 7)
     SHA256(salt_pin, 20, aes_key_hash);
   else
@@ -353,7 +443,10 @@ int gs_pair(int serverMajorVersion, const char* address,
   unsigned char challenge_data[16];
   unsigned char challenge_enc[16];
   char challenge_hex[33];
-  RAND_bytes(challenge_data, 16);
+  if (RAND_bytes(challenge_data, 16) != 1) {
+    ret = GS_FAILED;
+    goto cleanup;
+  }
   AES_encrypt(challenge_data, challenge_enc, &enc_key);
   bytes_to_hex(challenge_enc, challenge_hex, 16);
 
@@ -392,9 +485,12 @@ int gs_pair(int serverMajorVersion, const char* address,
   }
 
   unsigned char client_secret_data[16];
-  RAND_bytes(client_secret_data, 16);
+  if (RAND_bytes(client_secret_data, 16) != 1) {
+    ret = GS_FAILED;
+    goto cleanup;
+  }
 
-  ASN1_BIT_STRING *asnSignature;
+  const ASN1_BIT_STRING *asnSignature = NULL;
   X509_get0_signature(&asnSignature, NULL, g_Cert);
   if (asnSignature == NULL ||
       ASN1_STRING_length(asnSignature) != 256 ||
@@ -407,6 +503,7 @@ int gs_pair(int serverMajorVersion, const char* address,
   unsigned char challenge_response_hash[32];
   unsigned char challenge_response_hash_enc[32];
   char challenge_response_hex[65];
+  memset(challenge_response_hash, 0, sizeof(challenge_response_hash));
   memcpy(challenge_response, challenge_response_data + hash_length, 16);
   memcpy(challenge_response + 16, asnSignature->data, 256);
   memcpy(challenge_response + 16 + 256, client_secret_data, 16);
@@ -441,16 +538,32 @@ int gs_pair(int serverMajorVersion, const char* address,
     goto cleanup;
   }
 
-  unsigned char pairing_secret[16 + 256];
-  if (gs_decode_hex_exact(result, strlen(result),
+  unsigned char pairing_secret[16 + PAIRING_SIGNATURE_MAX_BYTES];
+  size_t pairing_secret_digits = strlen(result);
+  size_t pairing_secret_length = pairing_secret_digits / 2;
+  if (pairing_secret_digits % 2 != 0 ||
+      pairing_secret_length < 16 + PAIRING_SIGNATURE_MIN_BYTES ||
+      pairing_secret_length > sizeof(pairing_secret) ||
+      gs_decode_hex_exact(result, pairing_secret_digits,
                           pairing_secret,
-                          sizeof(pairing_secret)) != GS_OK) {
+                          pairing_secret_length) != GS_OK) {
     ret = GS_INVALID;
     goto cleanup;
   }
 
-  if (!verifySignature(pairing_secret, 16, pairing_secret+16, 256, server_cert)) {
+  if (!verifySignature(pairing_secret, 16, pairing_secret + 16,
+                       (int)(pairing_secret_length - 16), server_cert)) {
     ret = GS_FAILED;
+    goto cleanup;
+  }
+
+  // Verify the host proved knowledge of the PIN before sending our signed pairing secret.
+  if ((ret = verify_server_challenge_response(serverMajorVersion, challenge_data, server_cert,
+                                              pairing_secret, challenge_response_data,
+                                              sizeof(challenge_response_data))) != GS_OK) {
+    if (ret == GS_PIN_WRONG) {
+      abandon_pairing_session(host_for_url, sanitizedHttpPort, request_context, data);
+    }
     goto cleanup;
   }
 
@@ -484,6 +597,10 @@ int gs_pair(int serverMajorVersion, const char* address,
   }
 
   *curl_ppk_string = x509_to_curl_ppk_string(server_cert);
+  if (*curl_ppk_string == NULL) {
+    ret = GS_OUT_OF_MEMORY;
+    goto cleanup;
+  }
 
   cleanup:
   if (ret != GS_OK)

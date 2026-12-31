@@ -70,18 +70,16 @@ RUN ./emsdk activate latest-fastcomp
 WORKDIR /home/moonlight
 RUN mkdir -p moonlight-tizen
 COPY --chown=moonlight CMakeLists.txt ./moonlight-tizen/
-COPY --chown=moonlight h264bitstream ./moonlight-tizen/h264bitstream/
 COPY --chown=moonlight libgamestream ./moonlight-tizen/libgamestream/
 COPY --chown=moonlight moonlight-common-c ./moonlight-tizen/moonlight-common-c/
 COPY --chown=moonlight opus ./moonlight-tizen/opus/
-COPY --chown=moonlight ports ./moonlight-tizen/ports/ 
 COPY --chown=moonlight wasm/*.c ./moonlight-tizen/wasm/
 COPY --chown=moonlight wasm/*.cpp ./moonlight-tizen/wasm/
 COPY --chown=moonlight wasm/*.hpp ./moonlight-tizen/wasm/
 COPY --chown=moonlight wasm/dispatcher ./moonlight-tizen/wasm/dispatcher/
 
-# Optimization level of the WASM module: -O2 by default, --build-arg OPT_LEVEL=-Os builds for size like before
-ARG OPT_LEVEL=-O2
+# Optimization level of the WASM module: -O3 by default, --build-arg OPT_LEVEL=-O2 or -Os overrides it
+ARG OPT_LEVEL=-O3
 RUN cmake \
 	-DCMAKE_TOOLCHAIN_FILE=/home/moonlight/emscripten-release-bundle/emsdk/fastcomp/emscripten/cmake/Modules/Platform/Emscripten.cmake \
 	-DMOONLIGHT_OPT_LEVEL=${OPT_LEVEL} \
