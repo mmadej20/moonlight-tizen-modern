@@ -208,6 +208,14 @@
         selectCodec.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
       }
     }
+
+    const selectStatsPosition = document.getElementById('selectStatsPosition');
+    if (selectStatsPosition) {
+      const selectedItem = document.querySelector(`.statsPositionMenu li[data-value="${selectStatsPosition.dataset.value}"]`);
+      if (selectedItem) {
+        selectStatsPosition.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
+      }
+    }
   }
 
   function refreshUI() {

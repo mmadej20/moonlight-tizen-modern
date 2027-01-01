@@ -1851,26 +1851,75 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 
 #connection-warnings, #performance-stats {
     position: absolute;
-    top: 10px;
+    top: 48px;
     z-index: 3;
-    padding: 8px;
-    border-radius: 8px;
-    background: transparent;
+    padding: 14px 20px;
+    border-radius: 14px;
+    background: rgba(14, 20, 30, 0.82);
     color: var(--ui-text);
-    line-height: 1.2;
+    line-height: 1.3;
     white-space: pre-wrap;
+    font-variant-numeric: tabular-nums;
 }
 
 #connection-warnings {
-    right: 10px;
-    font-size: 1.85rem;
-    font-weight: 600;
+    right: 64px;
+    font-size: 26px;
+    font-weight: 700;
+    box-shadow: 0 0 0 1px var(--ui-line), inset 4px 0 0 var(--ui-warn);
 }
 
 #performance-stats {
-    left: 10px;
-    font-size: 1.65rem;
-    font-weight: 500;
+    left: 64px;
+    max-width: 860px;
+    padding: 10px 16px;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.25;
+    box-shadow: 0 0 0 1px var(--ui-line);
+}
+
+#connection-warnings:empty, #performance-stats:empty {
+    display: none !important;
+}
+
+#performance-stats.is-compact {
+    max-width: none;
+    padding: 9px 20px;
+    border-radius: 24px;
+    font-size: 20px;
+    line-height: 1.2;
+    white-space: nowrap;
+}
+
+#performance-stats .stats-graph {
+    display: block;
+    width: 480px;
+    height: 72px;
+    margin: 2px 0 8px;
+}
+
+#performance-stats .stats-text {
+    display: block;
+}
+
+#performance-stats .stats-row {
+    display: block;
+}
+
+#performance-stats.stats-top-right, #performance-stats.stats-bottom-right {
+    right: 64px;
+    left: auto;
+}
+
+#performance-stats.stats-bottom-left, #performance-stats.stats-bottom-right {
+    top: auto;
+    bottom: 48px;
+}
+
+#connection-warnings.is-left {
+    right: auto;
+    left: 64px;
 }
 
 /* The switch of the dialog that wakes a PC has no highlight of its own besides this */

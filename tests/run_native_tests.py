@@ -49,6 +49,7 @@ with tempfile.TemporaryDirectory(prefix='moonlight-native-') as output:
         'http_context_tests': ['libgamestream/http_context.c'],
         'http_buffer_tests': ['libgamestream/http_buffer.c'],
         'mkcert_tests': ['libgamestream/mkcert.c', '-Wno-deprecated-declarations', '-lcrypto'],
+        'microseconds_platform_tests': ['moonlight-common-c/src/Platform.c', '-Imoonlight-common-c/src', '-Imoonlight-common-c/reedsolomon', '-Imoonlight-common-c/enet/include'],
         'opus_layout_tests': ['-Imoonlight-common-c/src'],
         'pairing_hex_tests': ['libgamestream/hex_utils.c'],
         'pairing_verification_tests': [

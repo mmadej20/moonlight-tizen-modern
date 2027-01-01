@@ -215,6 +215,7 @@ function attachListeners() {
   $('#optimizeBitrateSwitch').on('click', saveOptimizeBitrate);
   $('#disableWarningsSwitch').on('click', saveDisableWarnings);
   $('#performanceStatsSwitch').on('click', savePerformanceStats);
+  $('.statsPositionMenu li').on('click', saveStatsPosition);
   $('#speculativeRfiSwitch').on('click', saveSpeculativeRfi);
   $('#navigationGuideBtn').on('click', navigationGuideDialog);
   $('#checkUpdatesBtn').on('click', checkForAppUpdates);
@@ -245,6 +246,7 @@ function attachListeners() {
   registerMenu('selectCodec', Views.SelectCodecMenu);
   registerMenu('selectVirtualDisplay', Views.SelectVirtualDisplayMenu);
   registerMenu('selectScaleFactor', Views.SelectScaleFactorMenu);
+  registerMenu('selectStatsPosition', Views.SelectStatsPositionMenu);
 
   $(window).resize(fullscreenWasmModule);
 
@@ -3284,6 +3286,143 @@ var hostMetricsInFlight = false;
 var lastVideoStatsText = '';
 var lastAudioStatsText = '';
 var lastHostMetricsText = '';
+var currentPerformanceStatsLevel = 0;
+var statsOverlayCompact = false;
+var statsOverlayGraph = typeof StatsOverlaySupport !== 'undefined' ? StatsOverlaySupport.createGraph() : null;
+var statsTextRows = null;
+var currentStatsPosition = 'top-left';
+
+function getPerformanceStatsLevel() {
+  return currentPerformanceStatsLevel;
+}
+
+function getStatsOverlayColors() {
+  var bar = '#EFF2F7';
+  var loss = '#FE8B83';
+  if (typeof getComputedStyle === 'function' && typeof document !== 'undefined' && document.documentElement) {
+    var computed = getComputedStyle(document.documentElement);
+    var textColor = computed.getPropertyValue('--ui-text');
+    var badColor = computed.getPropertyValue('--ui-bad');
+    if (textColor && textColor.trim()) {
+      bar = textColor.trim();
+    }
+    if (badColor && badColor.trim()) {
+      loss = badColor.trim();
+    }
+  }
+  return { bar: bar, loss: loss };
+}
+
+function clearStatsTextSizeLock(textElement) {
+  if (statsTextRows && (!textElement || statsTextRows.element === textElement)) {
+    if (statsTextRows.element && statsTextRows.element.style) {
+      statsTextRows.element.style.minWidth = '';
+      statsTextRows.element.style.minHeight = '';
+    }
+    statsTextRows = null;
+  }
+}
+
+function writeStatsTextRows(element, text) {
+  var lines = String(text || '').split('\n');
+  while (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  if (!statsTextRows || statsTextRows.element !== element) {
+    element.textContent = '';
+    statsTextRows = { element: element, rows: [], lines: [], width: 0, height: 0 };
+  }
+  var rows = statsTextRows;
+  while (rows.rows.length < lines.length) {
+    var row = document.createElement('div');
+    row.className = 'stats-row';
+    element.appendChild(row);
+    rows.rows.push(row);
+    rows.lines.push(null);
+  }
+  while (rows.rows.length > lines.length) {
+    element.removeChild(rows.rows.pop());
+    rows.lines.pop();
+  }
+  for (var i = 0; i < lines.length; i++) {
+    if (rows.lines[i] !== lines[i]) {
+      rows.rows[i].textContent = lines[i];
+      rows.lines[i] = lines[i];
+    }
+  }
+}
+
+function keepStatsTextSize() {
+  if (!statsTextRows || !statsTextRows.element || typeof statsTextRows.element.getBoundingClientRect !== 'function') {
+    return;
+  }
+  var box = statsTextRows.element.getBoundingClientRect();
+  if (box.width > statsTextRows.width) {
+    statsTextRows.width = Math.ceil(box.width);
+    statsTextRows.element.style.minWidth = statsTextRows.width + 'px';
+  }
+  if (box.height > statsTextRows.height) {
+    statsTextRows.height = Math.ceil(box.height);
+    statsTextRows.element.style.minHeight = statsTextRows.height + 'px';
+  }
+}
+
+function applyStatsPosition(position) {
+  var pos = typeof StatsOverlaySupport !== 'undefined'
+    ? StatsOverlaySupport.normalizePosition(position)
+    : (['top-left', 'top-right', 'bottom-left', 'bottom-right'].indexOf(position) >= 0 ? position : 'top-left');
+  currentStatsPosition = pos;
+  var overlay = typeof document !== 'undefined' ? document.getElementById('performance-stats') : null;
+  if (overlay && overlay.classList) {
+    overlay.classList.remove('stats-top-left', 'stats-top-right', 'stats-bottom-left', 'stats-bottom-right');
+    overlay.classList.add('stats-' + pos);
+  }
+  var warnings = typeof document !== 'undefined' ? document.getElementById('connection-warnings') : null;
+  if (warnings && warnings.classList) {
+    warnings.classList.toggle('is-left', pos === 'top-right');
+  }
+  var btn = typeof $ === 'function' ? $('#selectStatsPosition') : null;
+  if (btn && btn.length) {
+    var item = $('.statsPositionMenu li[data-value="' + pos + '"]');
+    var label = item && item.length ? item.text() : pos;
+    btn.text(label).attr('data-value', pos).data('value', pos);
+  }
+}
+
+function saveStatsPosition() {
+  var chosenPosition = $(this).data('value');
+  applyStatsPosition(chosenPosition);
+  console.log('%c[index.js, saveStatsPosition]', 'color: green;', 'Saving statsPosition value: ' + currentStatsPosition);
+  storeData('statsPosition', currentStatsPosition, null);
+}
+
+function onPerformanceStatsLevel(level, skipRefresh) {
+  var normalized = typeof StatsOverlaySupport !== 'undefined'
+    ? StatsOverlaySupport.normalizeLevel(level)
+    : (level === 1 || level === 2 ? level : 0);
+  currentPerformanceStatsLevel = normalized;
+  var enabled = normalized > 0;
+  var switchEl = $('#performanceStatsSwitch');
+  var btnEl = $('#performanceStatsBtn')[0];
+  if (switchEl.length && !!switchEl.prop('checked') !== enabled) {
+    if (btnEl && btnEl.MaterialSwitch) {
+      if (enabled) {
+        btnEl.MaterialSwitch.on();
+      } else {
+        btnEl.MaterialSwitch.off();
+      }
+      savePerformanceStats();
+    }
+  }
+  if (!enabled) {
+    $('#performance-stats').css('display', 'none');
+  } else {
+    $('#performance-stats').css('display', 'inline-block');
+  }
+  if (!skipRefresh && typeof StreamMenu !== 'undefined' && StreamMenu && typeof StreamMenu.isOpen === 'function' && StreamMenu.isOpen()) {
+    StreamMenu.refresh();
+  }
+}
 
 function formatHostHardwareMetrics(data) {
   if (!data || typeof data !== 'object') {
@@ -3324,21 +3463,92 @@ function formatHostHardwareMetrics(data) {
 
 function renderPerformanceStatsOverlay() {
   var el = $('#performance-stats');
-  if (!lastVideoStatsText && !lastAudioStatsText && !lastHostMetricsText) {
-    el.css('background', 'transparent').text('');
+  var overlay = typeof document !== 'undefined' ? document.getElementById('performance-stats') : null;
+  var compact = typeof statsOverlayCompact !== 'undefined' && !!statsOverlayCompact;
+  var hasContent = compact
+    ? !!lastVideoStatsText
+    : !!(lastVideoStatsText || lastAudioStatsText || lastHostMetricsText);
+  if (!hasContent) {
+    if (typeof clearStatsTextSizeLock === 'function') {
+      clearStatsTextSizeLock();
+    }
+    if (overlay && overlay.classList) {
+      overlay.classList.remove('is-compact');
+    }
+    if (overlay) {
+      overlay.textContent = '';
+      if (overlay.style) {
+        overlay.style.background = 'transparent';
+        overlay.style.display = 'none';
+      }
+    }
+    el.css({ background: 'transparent', display: 'none' }).text('');
     return;
   }
   var parts = [];
   if (lastVideoStatsText) {
-    parts.push(lastVideoStatsText);
+    parts.push(String(lastVideoStatsText).replace(/\n+$/, ''));
   }
-  if (lastAudioStatsText) {
-    parts.push(lastAudioStatsText);
+  if (!compact) {
+    if (lastAudioStatsText) {
+      parts.push(String(lastAudioStatsText).replace(/\n+$/, ''));
+    }
+    if (lastHostMetricsText) {
+      parts.push(String(lastHostMetricsText).replace(/\n+$/, ''));
+    }
   }
-  if (lastHostMetricsText) {
-    parts.push(lastHostMetricsText);
+  var fullText = parts.join('\n');
+  if (!overlay || typeof overlay.querySelector !== 'function' || typeof document.createElement !== 'function') {
+    el.css({ background: '', display: 'inline-block' }).text(fullText);
+    return;
   }
-  el.css('background', 'rgba(0, 0, 0, 0.5)').text(parts.join('\n'));
+  if (overlay.classList) {
+    overlay.classList.toggle('is-compact', compact);
+  }
+  overlay.style.background = '';
+  var textElement = overlay.querySelector('.stats-text');
+  var canvas = overlay.querySelector('.stats-graph');
+  if (!textElement) {
+    overlay.textContent = '';
+    textElement = document.createElement('div');
+    textElement.className = 'stats-text';
+    overlay.appendChild(textElement);
+    canvas = null;
+  }
+  if (compact) {
+    if (typeof clearStatsTextSizeLock === 'function') {
+      clearStatsTextSizeLock(textElement);
+    }
+    textElement.textContent = fullText;
+    if (canvas && canvas.parentNode === overlay) {
+      overlay.removeChild(canvas);
+    }
+  } else {
+    if (typeof writeStatsTextRows === 'function') {
+      writeStatsTextRows(textElement, fullText);
+    } else {
+      textElement.textContent = fullText;
+    }
+    var graph = typeof statsOverlayGraph !== 'undefined' ? statsOverlayGraph : null;
+    var hasPoints = graph && graph.points().length > 0;
+    if (hasPoints && typeof StatsOverlaySupport !== 'undefined') {
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.className = 'stats-graph';
+        canvas.width = 480;
+        canvas.height = 72;
+        overlay.insertBefore(canvas, textElement);
+      }
+      StatsOverlaySupport.drawGraph(canvas, graph, getStatsOverlayColors());
+    } else if (canvas && canvas.parentNode === overlay) {
+      overlay.removeChild(canvas);
+    }
+    overlay.style.display = 'inline-block';
+    if (typeof keepStatsTextSize === 'function') {
+      keepStatsTextSize();
+    }
+  }
+  overlay.style.display = 'inline-block';
 }
 
 function stopHostHardwareMetricsPolling() {
@@ -3360,7 +3570,8 @@ function pollHostHardwareMetricsOnce() {
   hostMetricsInFlight = true;
   api.getHardwareMetrics().then(function(metrics) {
     hostMetricsInFlight = false;
-    if (!isInGame || !hostMetricsTimer) {
+    var compact = typeof statsOverlayCompact !== 'undefined' && !!statsOverlayCompact;
+    if (!isInGame || !hostMetricsTimer || compact) {
       return;
     }
     var formatted = formatHostHardwareMetrics(metrics);
@@ -3381,22 +3592,42 @@ function startHostHardwareMetricsPolling() {
   hostMetricsTimer = setInterval(pollHostHardwareMetricsOnce, 1500);
 }
 
-function updateVideoStatsOverlay(text) {
+function updateVideoStatsOverlay(text, options) {
+  var graph = typeof statsOverlayGraph !== 'undefined' ? statsOverlayGraph : null;
   if (text === null || text === undefined || text === '') {
     lastVideoStatsText = '';
     lastAudioStatsText = '';
+    if (typeof statsOverlayCompact !== 'undefined') {
+      statsOverlayCompact = false;
+    }
+    if (graph) {
+      graph.clear();
+    }
     stopHostHardwareMetricsPolling();
     renderPerformanceStatsOverlay();
     return;
   }
-  lastVideoStatsText = text;
-  if (typeof getAudioStatsLines === 'function') {
-    lastAudioStatsText = getAudioStatsLines() || '';
-  } else {
-    lastAudioStatsText = '';
+  var opts = options && typeof options === 'object' ? options : {};
+  var compact = !!opts.compact;
+  if (typeof statsOverlayCompact !== 'undefined') {
+    statsOverlayCompact = compact;
   }
-  if (isInGame && api && api.hardwareMetricsVersion > 0) {
-    startHostHardwareMetricsPolling();
+  lastVideoStatsText = text;
+  if (compact) {
+    lastAudioStatsText = '';
+    stopHostHardwareMetricsPolling();
+  } else {
+    if (typeof getAudioStatsLines === 'function') {
+      lastAudioStatsText = getAudioStatsLines() || '';
+    } else {
+      lastAudioStatsText = '';
+    }
+    if (opts.graphPoint && graph) {
+      graph.push(opts.graphPoint);
+    }
+    if (isInGame && api && api.hardwareMetricsVersion > 0) {
+      startHostHardwareMetricsPolling();
+    }
   }
   renderPerformanceStatsOverlay();
 }
@@ -3411,7 +3642,23 @@ function onStreamOverlayReset() {
   reconnectBitrateNote = '';
   lastVideoStatsText = '';
   lastAudioStatsText = '';
+  if (typeof statsOverlayCompact !== 'undefined') {
+    statsOverlayCompact = false;
+  }
+  if (typeof statsOverlayGraph !== 'undefined' && statsOverlayGraph) {
+    statsOverlayGraph.clear();
+  }
+  if (typeof clearStatsTextSizeLock === 'function') {
+    clearStatsTextSizeLock();
+  }
+  if (typeof currentPerformanceStatsLevel !== 'undefined') {
+    var switchEl = typeof $ === 'function' ? $('#performanceStatsSwitch') : null;
+    currentPerformanceStatsLevel = (switchEl && switchEl.length && switchEl.prop('checked')) ? 2 : 0;
+  }
   stopHostHardwareMetricsPolling();
+  if (typeof renderPerformanceStatsOverlay === 'function') {
+    renderPerformanceStatsOverlay();
+  }
 }
 
 function onStreamConnected() {
@@ -3988,6 +4235,12 @@ const StreamMenu = StreamMenuSupport.createMenu({
   leave: leaveStreamMenu,
   render: renderStreamMenu,
   statsOn: function() { return $('#performanceStatsSwitch').prop('checked'); },
+  statsLevel: function() {
+    if (typeof getPerformanceStatsLevel === 'function') {
+      return getPerformanceStatsLevel();
+    }
+    return $('#performanceStatsSwitch').prop('checked') ? 2 : 0;
+  },
   mouseEnabled: function() { return $('#mouseEmulationSwitch').prop('checked'); },
   refreshPicture: function() {
     if (typeof requestStreamKeyframe === 'function') {
@@ -4108,7 +4361,11 @@ function renderStreamMenu(model) {
     } else if (item.id === 'stats' || item.id === 'mouse') {
       const prefix = item.id === 'stats' ? 'stats' : 'mouse';
       document.getElementById('stream-menu-' + prefix + '-toggle').classList.toggle('is-on', !!item.on);
-      document.getElementById('stream-menu-' + prefix + '-text').textContent = t(item.on ? 'On' : 'Off');
+      var stateLabel = item.on ? 'On' : 'Off';
+      if (item.id === 'stats' && typeof item.level === 'number') {
+        stateLabel = item.level === 1 ? 'Compact' : (item.level === 2 ? 'Full' : 'Off');
+      }
+      document.getElementById('stream-menu-' + prefix + '-text').textContent = t(stateLabel);
       // A switch that the setting keeps off says so under its name
       if (item.id === 'mouse') {
         document.getElementById('stream-menu-mouse-note').textContent = item.enabled ? '' : t('Off in settings');
@@ -6123,6 +6380,9 @@ function saveDisableWarnings() {
 function savePerformanceStats() {
   setTimeout(() => {
     const chosenPerformanceStats = $('#performanceStatsSwitch').parent().hasClass('is-checked');
+    if (typeof currentPerformanceStatsLevel !== 'undefined') {
+      currentPerformanceStatsLevel = chosenPerformanceStats ? (currentPerformanceStatsLevel || 2) : 0;
+    }
     console.log('%c[index.js, savePerformanceStats]', 'color: green;', 'Saving performance stats state: ' + chosenPerformanceStats);
     storeData('performanceStats', chosenPerformanceStats, null);
   }, 100);
@@ -6292,7 +6552,16 @@ function restoreDefaultsSettingsValues() {
 
   const defaultPerformanceStats = false;
   document.querySelector('#performanceStatsBtn').MaterialSwitch.off();
+  if (typeof currentPerformanceStatsLevel !== 'undefined') {
+    currentPerformanceStatsLevel = 0;
+  }
   storeData('performanceStats', defaultPerformanceStats, null);
+
+  const defaultStatsPosition = 'top-left';
+  if (typeof applyStatsPosition === 'function') {
+    applyStatsPosition(defaultStatsPosition);
+  }
+  storeData('statsPosition', defaultStatsPosition, null);
 
   const defaultSpeculativeRfi = false;
   document.querySelector('#speculativeRfiBtn').MaterialSwitch.off();
@@ -6792,10 +7061,26 @@ function loadUserDataCb() {
   getData('performanceStats', function(previousValue) {
     if (previousValue.performanceStats == null) {
       document.querySelector('#performanceStatsBtn').MaterialSwitch.off(); // Set the default state
+      if (typeof currentPerformanceStatsLevel !== 'undefined') {
+        currentPerformanceStatsLevel = 0;
+      }
     } else if (previousValue.performanceStats == false) {
       document.querySelector('#performanceStatsBtn').MaterialSwitch.off();
+      if (typeof currentPerformanceStatsLevel !== 'undefined') {
+        currentPerformanceStatsLevel = 0;
+      }
     } else {
       document.querySelector('#performanceStatsBtn').MaterialSwitch.on();
+      if (typeof currentPerformanceStatsLevel !== 'undefined') {
+        currentPerformanceStatsLevel = 2;
+      }
+    }
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored statsPosition preferences.');
+  getData('statsPosition', function(previousValue) {
+    if (typeof applyStatsPosition === 'function') {
+      applyStatsPosition(previousValue ? previousValue.statsPosition : 'top-left');
     }
   });
 

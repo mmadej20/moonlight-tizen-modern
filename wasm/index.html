@@ -715,6 +715,21 @@
               </div>
             </div>
             <div class="setting-option">
+              <label data-i18n="Statistics position">Statistics position</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Corner of the screen where the performance statistics overlay appears.">
+                - Corner of the screen where the performance statistics overlay appears.
+              </span>
+              <div id="statsPositionMenu">
+                <button type="button" id="selectStatsPosition" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-value="top-left" data-i18n="Top left">Top left</button>
+              </div>
+              <ul class="statsPositionMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectStatsPosition">
+                <li class="mdl-menu__item" data-value="top-left" data-i18n="Top left">Top left</li>
+                <li class="mdl-menu__item" data-value="top-right" data-i18n="Top right">Top right</li>
+                <li class="mdl-menu__item" data-value="bottom-left" data-i18n="Bottom left">Bottom left</li>
+                <li class="mdl-menu__item" data-value="bottom-right" data-i18n="Bottom right">Bottom right</li>
+              </ul>
+            </div>
+            <div class="setting-option">
               <label data-i18n="Speculative RFI recovery (experimental)">Speculative RFI recovery (experimental)</label>
               <span class="mdl-list__item-text-body" data-i18n="- May shorten recovery after isolated packet loss, but unsupported TV decoders can freeze or display corrupted video. Takes effect on the next stream.">
                 - May shorten recovery after isolated packet loss, but unsupported TV decoders can freeze or display corrupted video. Takes effect on the next stream.
@@ -886,6 +901,7 @@
   <script defer src="static/js/jquery-2.2.0.min.js"></script>
   <script defer src="static/js/material.min.js"></script>
   <script type="text/javascript" src="$WEBAPIS/webapis/webapis.js"></script>
+  <script type="text/javascript" src="platform/stats_overlay.js"></script>
   <script type="text/javascript" src="platform/messages.js"></script>
   <script type="text/javascript" src="platform/i18n.js"></script>
   <script type="text/javascript" src="platform/common.js"></script>

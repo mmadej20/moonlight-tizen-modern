@@ -1743,12 +1743,44 @@ const Views = {
       unmark(this.view.current());
     },
   },
+  SelectStatsPositionMenu: {
+    isActive: () => isPopupMenuActive('statsPositionMenu'),
+    view: new ListView(() =>
+      document.getElementById('statsPositionMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectStatsPosition'), 250);
+    },
+    back: function() {
+      closePopupMenu('statsPositionMenu');
+      focusElement('selectStatsPosition');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
   AdvancedSettings: {
     view: new ListView(() => [
       'unlockAllFpsBtn',
       'optimizeBitrateBtn',
       'disableWarningsBtn',
       'performanceStatsBtn',
+      'selectStatsPosition',
       'speculativeRfiBtn'
     ]),
     up: function() {

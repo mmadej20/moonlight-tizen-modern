@@ -160,6 +160,37 @@ const itemOf = (model, id) => model.items.find((item) => item.id === id);
   menu.refresh();
   assert.strictEqual(itemOf(renders[renders.length - 1], 'stats').on, true);
 
+  {
+    const levelCalls = [];
+    const levelRenders = [];
+    let currentLevel = 0;
+    const levelMenu = support.createMenu({
+      module: { toggleStats: () => levelCalls.push('toggleStats'), setInputCaptured() {}, isMouseEmulationActive: () => false },
+      volume: { read: () => ({ volume: 50, muted: false }), adjust: () => ({ volume: 50, muted: false }) },
+      enter() {}, leave() {},
+      render: (m) => levelRenders.push(m),
+      statsOn: () => currentLevel > 0,
+      statsLevel: () => currentLevel,
+      mouseEnabled: () => true,
+      disconnect() {}, quit() {}, log() {}
+    });
+    levelMenu.open();
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').level, 0);
+    levelMenu.activate('stats');
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').level, 1);
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').on, true);
+    currentLevel = 1;
+    levelMenu.refresh();
+    levelMenu.activate('stats');
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').level, 2);
+    currentLevel = 2;
+    levelMenu.refresh();
+    levelMenu.activate('stats');
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').level, 0);
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').on, false);
+    assert.strictEqual(levelCalls.length, 3);
+  }
+
   calls.length = 0;
   menu.adjust('volume', 1);
   menu.adjust('volume', -1);

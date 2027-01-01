@@ -99,6 +99,7 @@
   //   enter(), leave(): the page takes the controls for the menu (the navigation, the pad loop) and gives them back
   //   render(model): draws the panel
   //   statsOn(): whether the statistics are shown now
+  //   statsLevel(): optional 0 (Off), 1 (Compact) or 2 (Full)
   //   mouseEnabled(): whether the setting of the mouse emulation is on
   //   refreshPicture(): optional custom IDR refresh handler
   //   openSubpanel(id): optional handler for 'text', 'shortcuts', 'fkeys'
@@ -108,7 +109,7 @@
   function createMenu(env) {
     var opened = false;
     var selectArmed = false;
-    var pendingStats = null;
+    var pendingStatsLevel = null;
     // The volume of the TV as the menu shows it. Asking the TV is a call that the page waits for, and the model is read for every
     // step through the menu: so the TV is asked when the menu opens, and after that the menu is told what changed
     var volumeState = null;
@@ -157,8 +158,19 @@
       }
     }
 
-    function statsOn() {
-      return pendingStats !== null ? pendingStats : !!env.statsOn();
+    function clampStatsLevel(value) {
+      var n = parseInt(value, 10);
+      return n === 1 || n === 2 ? n : 0;
+    }
+
+    function statsLevel() {
+      if (pendingStatsLevel !== null) {
+        return pendingStatsLevel;
+      }
+      if (typeof env.statsLevel === 'function') {
+        return clampStatsLevel(env.statsLevel());
+      }
+      return env.statsOn() ? 2 : 0;
     }
 
     function model() {
@@ -169,6 +181,7 @@
       var bitrateMbps = Number(bitrate.bitrateMbps) || 0;
       var pendingMbps = bitrate.pendingMbps !== undefined ? (Number(bitrate.pendingMbps) || 0) : bitrateMbps;
       var mouseEnabled = !!env.mouseEnabled();
+      var level = statsLevel();
       return {
         items: [
           {id: 'resume', kind: 'action', enabled: true},
@@ -182,7 +195,7 @@
             pendingMbps: pendingMbps,
             note: bitrate.note || ''
           },
-          {id: 'stats', kind: 'toggle', enabled: true, on: statsOn()},
+          {id: 'stats', kind: 'toggle', enabled: true, on: level > 0, level: level},
           {id: 'mouse', kind: 'toggle', enabled: mouseEnabled, on: mouseEnabled && !!callNative('isMouseEmulationActive')},
           {id: 'refresh', kind: 'action', enabled: true},
           {id: 'text', kind: 'action', enabled: true},
@@ -204,7 +217,7 @@
       }
       opened = true;
       selectArmed = false;
-      pendingStats = null;
+      pendingStatsLevel = null;
       volumeState = readVolume();
       // The host stops getting input first (the native side did it already when the pad opened the menu), then the page changes
       callNative('setInputCaptured', true);
@@ -231,7 +244,7 @@
         return false;
       }
       opened = false;
-      pendingStats = null;
+      pendingStatsLevel = null;
       // The page gives its controls back first, so that nothing it still reads reaches the host; then the host gets the input,
       // whatever became of the controls
       try {
@@ -261,7 +274,7 @@
           break;
         case 'stats':
           // The stream tells that the statistics changed after a moment: until then the toggle shows what it will be
-          pendingStats = !statsOn();
+          pendingStatsLevel = (statsLevel() + 1) % 3;
           callNative('toggleStats');
           render();
           break;
@@ -324,7 +337,7 @@
         return;
       }
       keepVolume(volume);
-      pendingStats = null;
+      pendingStatsLevel = null;
       render();
     }
 

@@ -26,6 +26,7 @@
 #include "owned_pthread.hpp"
 #include "request_registry.hpp"
 #include "rumble_dedupe.hpp"
+#include "compact_stats.hpp"
 #include "stream_menu_gate.hpp"
 #include "stop_sequence.hpp"
 
@@ -79,6 +80,13 @@ typedef struct _VIDEO_STATS {
   uint64_t maxSubmitTimeUs;
   uint32_t maxFrameGapMs;
   uint32_t maxPlayoutBufferUs;
+  // How long the frames took to arrive (first packet to the last one, from the decode unit in microseconds) and how fast
+  // their packets came in (arrivalBytes per arrivalTimeUs, at IP level), over the frames that carry such figures
+  uint64_t totalReceiveTimeUs;
+  uint64_t maxReceiveTimeUs;
+  uint64_t totalArrivalTimeUs;
+  uint64_t totalArrivalBytes;
+  uint32_t arrivalFrames;
   uint32_t lastRtt;
   uint32_t lastRttVariance;
   float totalFps;
@@ -322,6 +330,8 @@ class MoonlightInstance {
   bool m_DisableWarningsEnabled;
   int m_RequestedVideoFormat = 0;
   std::atomic<bool> m_PerformanceStatsEnabled{false};
+  // Off, Compact or Full (compact_stats.hpp); m_PerformanceStatsEnabled is true for the last two
+  std::atomic<int> m_PerformanceStatsLevel{0};
 
   STREAM_CONFIGURATION m_StreamConfig;
   bool m_NextVideoQos = true;

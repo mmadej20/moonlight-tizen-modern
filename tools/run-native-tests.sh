@@ -39,6 +39,7 @@ for t in tests/*_tests.cpp tests/*_tests.c; do
     http_buffer_tests)          extra=(libgamestream/http_buffer.c) ;;
     http_context_tests)         extra=(libgamestream/http_context.c) ;;
     mkcert_tests)               extra=(libgamestream/mkcert.c); libs=(-lcrypto); extra_cflags=(-Wno-deprecated-declarations) ;;
+    microseconds_platform_tests) extra=(moonlight-common-c/src/Platform.c); extra_cflags=(-Imoonlight-common-c/src -Imoonlight-common-c/reedsolomon -Imoonlight-common-c/enet/include) ;;
     opus_layout_tests)          extra_cflags=(-Imoonlight-common-c/src) ;;
     pairing_hex_tests)          extra=(libgamestream/hex_utils.c) ;;
     pairing_verification_tests) extra=(libgamestream/pairing.c libgamestream/mkcert.c libgamestream/hex_utils.c libgamestream/http_buffer.c libgamestream/http_context.c); libs=(-lcrypto); extra_cflags=(-Wno-deprecated-declarations -Wno-sign-compare) ;;

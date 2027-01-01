@@ -301,7 +301,7 @@ function createPage(options) {
   page.state.stats = true;
   page.menu.refresh();
   assert(page.element('stream-menu-stats-toggle').classList.contains('is-on'));
-  assert.strictEqual(page.element('stream-menu-stats-text').textContent, 'On');
+  assert.strictEqual(page.element('stream-menu-stats-text').textContent, 'Full');
   page.menu.activate('mouse');
   assert(page.calls.includes('toggleMouseEmulation'));
   page.state.mouse = false;

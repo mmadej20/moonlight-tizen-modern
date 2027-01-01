@@ -1,5 +1,6 @@
 #include "moonlight_wasm.hpp"
 #include "av1_hdr_metadata.hpp"
+#include "frame_intervals.hpp"
 #include "media_track_diagnostics.hpp"
 #include "player_errors.hpp"
 #include "video_config.hpp"
@@ -154,6 +155,17 @@ static bool s_AnyAppendSucceeded = false;
 static std::atomic<bool> s_TerminatingStream{false};
 
 static std::string s_StatString = "";
+// The regularity of the frame intervals in the stats window that runs and the one before it (frame_intervals.hpp), for
+// the host (from the capture times it sends) and for the player of the TV. Guarded by s_VideoStatsMutex.
+static FrameIntervalWindow s_HostIntervals[2];
+static FrameIntervalWindow s_PlayerIntervals[2];
+static FrameIntervalClock s_HostIntervalClock;
+static FrameIntervalClock s_PlayerIntervalClock;
+static int s_FrameIntervalWindow = 0;
+// Stats windows to skip before the next full statistics message (IsFullStatsWindowDue())
+static int s_FullStatsWindowsToSkip = 0;
+// Serializes the presses of the stats key, which come from the main thread and the gamepad thread
+static std::mutex s_StatsLevelMutex;
 
 // When the last frame of the stream arrived, to measure the gap to the next one (0 before the first)
 static uint64_t s_LastFrameCallbackMs = 0;
@@ -718,10 +730,18 @@ int MoonlightInstance::VidDecSetup(int videoFormat, int width, int height, int r
     s_VideoTrackOpenMs = 0;
 
     // Preallocate and clear the performance stats string.
-    s_StatString.assign(1000, '\0');
+    s_StatString.assign(2500, '\0');
 
     // Clear active window video statistics to start fresh
     memset(&m_ActiveWndVideoStats, 0, sizeof(m_ActiveWndVideoStats));
+    for (int i = 0; i < 2; i++) {
+      ResetFrameIntervals(s_HostIntervals[i]);
+      ResetFrameIntervals(s_PlayerIntervals[i]);
+    }
+    ResetFrameIntervalClock(s_HostIntervalClock);
+    ResetFrameIntervalClock(s_PlayerIntervalClock);
+    s_FrameIntervalWindow = 0;
+    s_FullStatsWindowsToSkip = 0;
 
     // Clear last window video statistics from previous session
     memset(&m_LastWndVideoStats, 0, sizeof(m_LastWndVideoStats));
@@ -791,6 +811,9 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
   }
 
   const uint64_t callbackTimeMs = LiGetMillis();
+  // The same moment in microseconds for the statistics (LiGetMicroseconds() / 1000 equals LiGetMillis()), the epoch of the
+  // receive and enqueue times of the decode unit
+  const uint64_t callbackTimeUs = LiGetMicroseconds();
   const auto assemblyStart = std::chrono::steady_clock::now();
 
   // Optional HDR10 static metadata injection into HEVC/AV1 keyframes when enabled and provided by host
@@ -999,8 +1022,23 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
 
   m_ActiveWndVideoStats.receivedFrames++;
   m_ActiveWndVideoStats.totalFrames++;
-  if (callbackTimeMs >= decodeUnit->enqueueTimeMs) {
-    m_ActiveWndVideoStats.totalQueueTimeUs += (callbackTimeMs - decodeUnit->enqueueTimeMs) * 1000;
+  if (callbackTimeUs >= decodeUnit->enqueueTimeUs) {
+    m_ActiveWndVideoStats.totalQueueTimeUs += callbackTimeUs - decodeUnit->enqueueTimeUs;
+  }
+  if (decodeUnit->enqueueTimeUs >= decodeUnit->receiveTimeUs) {
+    const uint64_t receiveTimeUs = decodeUnit->enqueueTimeUs - decodeUnit->receiveTimeUs;
+    m_ActiveWndVideoStats.totalReceiveTimeUs += receiveTimeUs;
+    m_ActiveWndVideoStats.maxReceiveTimeUs = MAX(m_ActiveWndVideoStats.maxReceiveTimeUs, receiveTimeUs);
+  }
+  if (decodeUnit->arrivalBytes > 0) {
+    m_ActiveWndVideoStats.totalArrivalTimeUs += decodeUnit->arrivalTimeUs;
+    m_ActiveWndVideoStats.totalArrivalBytes += decodeUnit->arrivalBytes;
+    m_ActiveWndVideoStats.arrivalFrames++;
+  }
+  // A frame that repeats the one before carries no host processing latency and no new image: it is not a frame of the host
+  if (decodeUnit->frameHostProcessingLatency != 0) {
+    RecordHostFrameInterval(s_HostIntervalClock, s_HostIntervals[s_FrameIntervalWindow], decodeUnit->presentationTimeMs,
+                            decodeUnit->frameNumber);
   }
   m_ActiveWndVideoStats.totalAssemblyTimeUs += std::chrono::duration_cast<std::chrono::microseconds>(
     assemblyEnd - assemblyStart
@@ -1100,6 +1138,7 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
         s_HasSubmittedVideoConfig = true;
       }
       s_LastAppendSuccessMs = LiGetMillis();
+      RecordPlayerFrameInterval(s_PlayerIntervalClock, s_PlayerIntervals[s_FrameIntervalWindow], LiGetMicroseconds());
       s_RejectedModeFailures = 0;
       s_AnyAppendSucceeded = true;
       m_ActiveWndVideoStats.submittedFrames++;
@@ -1137,15 +1176,29 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
   const uint64_t windowDurationMs = nowMs - m_ActiveWndVideoStats.measurementStartTimestamp;
   if (windowDurationMs > 1000) {
     const float bitrateMbps = static_cast<float>(total_bytes * 8.0 / (windowDurationMs * 1000.0));
-    if (g_Instance->m_PerformanceStatsEnabled.load()) {
+    const int statsLevel = g_Instance->m_PerformanceStatsLevel.load();
+    // Called at every window so that a switch to the full statistics starts counting from its first window
+    const bool fullStatsDue = IsFullStatsWindowDue(statsLevel, s_FullStatsWindowsToSkip);
+    if (statsLevel != kPerformanceStatsOff) {
       VIDEO_STATS lastTwoWndStats = {};
       lastTwoWndStats.receivedBitrate = bitrateMbps;
       AddVideoStats(m_LastWndVideoStats, lastTwoWndStats);
       AddVideoStats(m_ActiveWndVideoStats, lastTwoWndStats);
-      FormatVideoStats(lastTwoWndStats, s_StatString.data(), s_StatString.length());
-      statMessage = std::string("StatMsg: ") + s_StatString.data();
-      postStats = true;
-      std::fill(s_StatString.begin(), s_StatString.end(), 0);
+      if (statsLevel == kPerformanceStatsCompact) {
+        char compactMessage[320];
+        if (FormatCompactVideoStatsMessage(lastTwoWndStats, compactMessage, sizeof(compactMessage)) > 0) {
+          statMessage = compactMessage;
+          postStats = true;
+        }
+      } else if (fullStatsDue) {
+        FormatVideoStats(lastTwoWndStats, s_StatString.data(), s_StatString.length());
+        StatsGraphPoint point = {};
+        point.rttMs = lastTwoWndStats.lastRtt;
+        point.networkDroppedFrames = lastTwoWndStats.networkDroppedFrames;
+        statMessage = FormatFullStatsMessage(point, s_StatString.data());
+        postStats = true;
+        std::fill(s_StatString.begin(), s_StatString.end(), 0);
+      }
     }
     {
       // The record of the window, for the diagnostic log. Its fields are key=value so that it can be parsed, like the audio one
@@ -1172,6 +1225,10 @@ int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
       );
     }
     AddVideoStats(m_ActiveWndVideoStats, m_GlobalVideoStats);
+    // The next window of frame intervals starts empty; the one that ended stays for the summary of the next message
+    s_FrameIntervalWindow ^= 1;
+    ResetFrameIntervals(s_HostIntervals[s_FrameIntervalWindow]);
+    ResetFrameIntervals(s_PlayerIntervals[s_FrameIntervalWindow]);
     memcpy(&m_LastWndVideoStats, &m_ActiveWndVideoStats, sizeof(m_ActiveWndVideoStats));
     memset(&m_ActiveWndVideoStats, 0, sizeof(m_ActiveWndVideoStats));
     m_ActiveWndVideoStats.measurementStartTimestamp = nowMs;
@@ -1209,6 +1266,11 @@ void MoonlightInstance::AddVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst) {
   dst.maxSubmitTimeUs = MAX(dst.maxSubmitTimeUs, src.maxSubmitTimeUs);
   dst.maxFrameGapMs = MAX(dst.maxFrameGapMs, src.maxFrameGapMs);
   dst.maxPlayoutBufferUs = MAX(dst.maxPlayoutBufferUs, src.maxPlayoutBufferUs);
+  dst.totalReceiveTimeUs += src.totalReceiveTimeUs;
+  dst.maxReceiveTimeUs = MAX(dst.maxReceiveTimeUs, src.maxReceiveTimeUs);
+  dst.totalArrivalTimeUs += src.totalArrivalTimeUs;
+  dst.totalArrivalBytes += src.totalArrivalBytes;
+  dst.arrivalFrames += src.arrivalFrames;
 
   // Update minimum host processing latency if it's not set or if the source has a valid smaller value
   if (dst.minHostProcessingLatency == 0) {
@@ -1253,10 +1315,42 @@ void MoonlightInstance::AddVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst) {
   }
 }
 
+// Write the message of the compact statistics line for the figures of the last two stats windows. The front end builds
+// the line from the figures (compact_stats.hpp), so none of the text is translated here. Returns the length of the message.
+static int FormatCompactVideoStatsMessage(const VIDEO_STATS& stats, char* output, size_t length) {
+  CompactVideoStats compact = {};
+  compact.width = static_cast<uint32_t>(s_Width);
+  compact.height = static_cast<uint32_t>(s_Height);
+  compact.fps = s_Framerate;
+  compact.tenBit = (s_VideoFormat & VIDEO_FORMAT_MASK_10BIT) != 0;
+  compact.hdr = compact.tenBit && LiGetCurrentHostDisplayHdrMode();
+  if ((s_VideoFormat & VIDEO_FORMAT_MASK_H265) != 0) {
+    compact.codec = "HEVC";
+  } else if ((s_VideoFormat & VIDEO_FORMAT_MASK_AV1) != 0) {
+    compact.codec = "AV1";
+  } else {
+    compact.codec = "H.264";
+  }
+  compact.renderedFps = stats.submittedFps;
+  compact.bitrateMbps = stats.receivedBitrate;
+  compact.rttMs = stats.lastRtt;
+  compact.networkDropPercent = stats.totalFrames != 0
+    ? static_cast<float>(stats.networkDroppedFrames) / stats.totalFrames * 100.0f
+    : -1.0f;
+  compact.waitPacingMs = stats.receivedFrames != 0
+    ? static_cast<float>(static_cast<double>(stats.totalQueueTimeUs + stats.totalPacerTimeUs) / stats.receivedFrames / 1000.0)
+    : -1.0f;
+  return FormatCompactStatsMessage(compact, output, length);
+}
+
 void MoonlightInstance::FormatVideoStats(VIDEO_STATS& stats, char* output, int length) {
   int ret;
   int offset = 0;
   const char* codecString;
+
+  if (output == nullptr || length <= 0) {
+    return;
+  }
 
   // Start with an empty string
   output[offset] = 0;
@@ -1382,6 +1476,106 @@ void MoonlightInstance::FormatVideoStats(VIDEO_STATS& stats, char* output, int l
       return;
     }
     offset += ret;
+
+    // What a frame cost in the stages before the player, to the microsecond, and how fast its packets came in
+    ret = snprintf(
+      &output[offset], length - offset,
+      "Average frame receive time: %.3f ms\n"
+      "Longest frame receive time: %.3f ms\n"
+      "Longest frame pacing delay: %.3f ms\n"
+      "Longest packet submission time: %.3f ms\n"
+      "Longest gap between frames: %u ms\n",
+      static_cast<double>(stats.totalReceiveTimeUs) / stats.receivedFrames / 1000.0,
+      static_cast<double>(stats.maxReceiveTimeUs) / 1000.0,
+      static_cast<double>(stats.maxPacerTimeUs) / 1000.0,
+      static_cast<double>(stats.maxSubmitTimeUs) / 1000.0,
+      stats.maxFrameGapMs
+    );
+    if (ret < 0 || ret >= length - offset) {
+      output[offset] = 0;
+      return;
+    }
+    offset += ret;
+    // Bits per microsecond are Mbps. Frames of a single packet per block carry no such figures.
+    if (stats.arrivalFrames > 0 && stats.totalArrivalTimeUs > 0) {
+      ret = snprintf(
+        &output[offset], length - offset,
+        "Frames arrive at: %.0f Mbps\n",
+        static_cast<double>(stats.totalArrivalBytes) * 8.0 / static_cast<double>(stats.totalArrivalTimeUs)
+      );
+      if (ret < 0 || ret >= length - offset) {
+        output[offset] = 0;
+        return;
+      }
+      offset += ret;
+    }
+  }
+
+  // How evenly the frames left the host and reached the player of the TV, over the same two windows
+  if (s_Framerate != 0) {
+    const uint32_t frameUs = static_cast<uint32_t>(1000000u / s_Framerate);
+    const int previousWindow = s_FrameIntervalWindow ^ 1;
+    const FrameIntervalSummary hostIntervals = SummarizeFrameIntervals(
+      s_HostIntervals[previousWindow], s_HostIntervals[s_FrameIntervalWindow], frameUs);
+    const FrameIntervalSummary playerIntervals = SummarizeFrameIntervals(
+      s_PlayerIntervals[previousWindow], s_PlayerIntervals[s_FrameIntervalWindow], frameUs);
+    ret = FormatFrameIntervalLine("Host", hostIntervals, &output[offset], length - offset);
+    if (ret < 0) {
+      output[offset] = 0;
+      return;
+    }
+    offset += ret;
+    ret = FormatFrameIntervalLine("TV player", playerIntervals, &output[offset], length - offset);
+    if (ret < 0) {
+      output[offset] = 0;
+      return;
+    }
+    offset += ret;
+  }
+
+  // Session totals of the video FEC recovery, the requests for an IDR frame and the frames this client dropped itself
+  VIDEO_NETWORK_STATS networkStats = {};
+  LiGetVideoNetworkStats(&networkStats);
+  if (networkStats.fecRecoveredBlocks != 0 || networkStats.fecRecoveryFailures != 0) {
+    ret = snprintf(
+      &output[offset], length - offset,
+      "Video FEC recovered: %u blocks (%u packets), %u unrecoverable\n",
+      networkStats.fecRecoveredBlocks, networkStats.fecRecoveredPackets, networkStats.fecRecoveryFailures
+    );
+    if (ret < 0 || ret >= length - offset) {
+      output[offset] = 0;
+      return;
+    }
+    offset += ret;
+  }
+  uint32_t idrSent = 0;
+  uint32_t idrHeld = 0;
+  uint32_t idrSlowestMs = 0;
+  LiGetIdrFrameRequestStats(&idrSent, &idrHeld, &idrSlowestMs);
+  if (idrSent != 0 || idrHeld != 0) {
+    ret = snprintf(
+      &output[offset], length - offset,
+      "IDR frame requests: %u sent, %u held, slowest answer %u ms\n",
+      idrSent, idrHeld, idrSlowestMs
+    );
+    if (ret < 0 || ret >= length - offset) {
+      output[offset] = 0;
+      return;
+    }
+    offset += ret;
+  }
+  const uint32_t clientDrops = LiGetClientDroppedVideoFrames();
+  if (clientDrops != 0) {
+    ret = snprintf(
+      &output[offset], length - offset,
+      "Frames dropped by your device: %u\n",
+      clientDrops
+    );
+    if (ret < 0 || ret >= length - offset) {
+      output[offset] = 0;
+      return;
+    }
+    offset += ret;
   }
 }
 
@@ -1395,21 +1589,34 @@ void MoonlightInstance::DeliverStatMessage(int messageAddress) {
   free(message);
 }
 
-void MoonlightInstance::TogglePerformanceStats() {
-  // Toggle the performance stats overlay flag
-  const bool performanceStatsEnabled = !m_PerformanceStatsEnabled.load();
-  m_PerformanceStatsEnabled.store(performanceStatsEnabled);
-
-  // Notify the JS code that performance stats overlay is enabled or disabled
-  if (performanceStatsEnabled) {
-    std::string statMessage;
-    {
-      std::lock_guard<std::mutex> statsLock(s_VideoStatsMutex);
-      statMessage = std::string("StatMsg: ") + s_StatString.data();
-    }
-    PostToJs(statMessage);
-  } else {
+// Deliver the current authoritative stats level on the main thread so concurrent main-thread and gamepad-thread presses
+// never overwrite a newer level with an older local copy.
+static void DeliverCurrentStatsLevel(void) {
+  if (!g_Instance) {
+    return;
+  }
+  const int current = g_Instance->m_PerformanceStatsLevel.load();
+  PostToJs(FormatPerformanceStatsLevelMessage(current));
+  if (current == kPerformanceStatsOff) {
     PostToJs(std::string("NoStatMsg: "));
+  }
+}
+
+void MoonlightInstance::TogglePerformanceStats() {
+  // Step to the next level: Off, Compact, Full, Off, ... The remote (main thread) and the gamepad combo (gamepad thread)
+  // can press at the same time, so each press steps one level under the lock.
+  {
+    std::lock_guard<std::mutex> levelLock(s_StatsLevelMutex);
+    const int level = CyclePerformanceStatsLevel(m_PerformanceStatsLevel.load());
+    m_PerformanceStatsLevel.store(level);
+    m_PerformanceStatsEnabled.store(level != kPerformanceStatsOff);
+  }
+
+  // Tell the JS code the authoritative current level on the main thread (synchronous if already on it, queued otherwise).
+  if (emscripten_is_main_runtime_thread()) {
+    DeliverCurrentStatsLevel();
+  } else {
+    emscripten_async_run_in_main_runtime_thread(EM_FUNC_SIG_V, DeliverCurrentStatsLevel);
   }
 }
 

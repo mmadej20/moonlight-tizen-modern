@@ -627,6 +627,8 @@ MessageResult MoonlightInstance::StartStream(std::string host, int httpPort, std
   m_GameModeEnabled = gameMode;
   m_DisableWarningsEnabled = disableWarnings;
   m_PerformanceStatsEnabled.store(performanceStats);
+  // The setting of the front end starts the stream with the full statistics, like before the levels
+  m_PerformanceStatsLevel.store(performanceStats ? kPerformanceStatsFull : kPerformanceStatsOff);
 
   // Initialize the rendering surface before starting the connection
   bool teardownRequested = false;

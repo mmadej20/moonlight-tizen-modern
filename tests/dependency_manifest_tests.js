@@ -46,6 +46,7 @@ const expectedJavaScriptSuites = [
   'tests/settings_screen_tests.js',
   'tests/start_responsiveness_wiring_tests.js',
   'tests/start_timeline_tests.js',
+  'tests/stats_overlay_tests.js',
   'tests/stream_diagnostics_wiring_tests.js',
   'tests/stream_menu_screen_tests.js',
   'tests/stream_menu_tests.js',

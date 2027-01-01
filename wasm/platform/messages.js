@@ -182,17 +182,41 @@ function replaceKnownStatsLabels(text) {
     .replace(/Video stream:/g, t('Video stream:'))
     .replace(/Codec:/g, t('Codec:'))
     .replace(/Incoming frame rate from network:/g, t('Incoming frame rate from network:'))
+    .replace(/Packet submission rate:/g, t('Packet submission rate:'))
     .replace(/Decoding frame rate:/g, t('Decoding frame rate:'))
     .replace(/Rendering frame rate:/g, t('Rendering frame rate:'))
     .replace(/Incoming bitrate from network:/g, t('Incoming bitrate from network:'))
     .replace(/Host processing latency min\/max\/average:/g, t('Host processing latency min/max/average:'))
     .replace(/Frames dropped by your network connection:/g, t('Frames dropped by your network connection:'))
+    .replace(/Frames dropped by your device:/g, t('Frames dropped by your device:'))
     .replace(/Average network latency:/g, t('Average network latency:'))
     .replace(/\bvariance:/g, t('variance:'))
     .replace(/\bN\/A\b/g, t('N/A'))
     .replace(/Average decoding time:/g, t('Average decoding time:'))
     .replace(/Average frame queue delay:/g, t('Average frame queue delay:'))
+    .replace(/Average packet queue delay:/g, t('Average packet queue delay:'))
+    .replace(/Average packet assembly time:/g, t('Average packet assembly time:'))
+    .replace(/Average frame pacing delay:/g, t('Average frame pacing delay:'))
+    .replace(/Average packet submission time:/g, t('Average packet submission time:'))
+    .replace(/Average frame receive time:/g, t('Average frame receive time:'))
+    .replace(/Longest frame receive time:/g, t('Longest frame receive time:'))
+    .replace(/Longest frame pacing delay:/g, t('Longest frame pacing delay:'))
+    .replace(/Longest packet submission time:/g, t('Longest packet submission time:'))
+    .replace(/Longest gap between frames:/g, t('Longest gap between frames:'))
+    .replace(/Frames arrive at:/g, t('Frames arrive at:'))
     .replace(/Average rendering time:/g, t('Average rendering time:'))
+    .replace(/Host frame intervals:/g, t('Host frame intervals:'))
+    .replace(/TV player frame intervals:/g, t('TV player frame intervals:'))
+    .replace(/\bdeviation\b/g, t('deviation'))
+    .replace(/off cadence/g, t('off cadence'))
+    .replace(/Video FEC recovered: (\d+) blocks \((\d+) packets\), (\d+) unrecoverable/g,
+      function(match, blocks, packets, unrec) {
+        return t('Video FEC recovered:') + ' ' + blocks + ' ' + t('blocks') + ' (' + packets + ' ' + t('packets') + '), ' + unrec + ' ' + t('unrecoverable');
+      })
+    .replace(/IDR frame requests: (\d+) sent, (\d+) held, slowest answer (\d+) ms/g,
+      function(match, sent, held, slowest) {
+        return t('IDR frame requests:') + ' ' + sent + ' ' + t('sent') + ', ' + held + ' ' + t('held') + ', ' + t('slowest answer') + ' ' + slowest + ' ' + t('ms');
+      })
     .replace(/Slow connection to PC\.\nReduce your bitrate!/g, t('Slow connection to PC.\nReduce your bitrate!'));
 }
 
@@ -481,9 +505,36 @@ function handleMessage(msg) {
     // Show the connection warnings overlay
     $('#connection-warnings').css('background', 'rgba(0, 0, 0, 0.5)');
     $('#connection-warnings').text(translateBackendMessage(msg.replace('WarningMsg: ', '')));
+  } else if (msg.indexOf('StatLevelMsg: ') === 0) {
+    var nextLevel = parseInt(msg.replace('StatLevelMsg: ', '').trim(), 10);
+    if (typeof onPerformanceStatsLevel === 'function') {
+      onPerformanceStatsLevel(nextLevel);
+    }
+  } else if (msg.indexOf('StatCompactMsg: ') === 0) {
+    if ((typeof isInGame !== 'undefined' && !isInGame) ||
+        (typeof getPerformanceStatsLevel === 'function' && getPerformanceStatsLevel() !== 1)) {
+      return;
+    }
+    var compactData = typeof StatsOverlaySupport !== 'undefined'
+      ? StatsOverlaySupport.parseCompactStats(msg.replace('StatCompactMsg: ', ''))
+      : null;
+    if (compactData) {
+      if (typeof onPerformanceStatsLevel !== 'function' && !$('#performanceStatsSwitch').prop('checked')) {
+        $('#performanceStatsBtn')[0].MaterialSwitch.on();
+        savePerformanceStats();
+        $('#performance-stats').css('display', 'inline-block');
+      }
+      var compactLine = StatsOverlaySupport.formatCompactLine(compactData, t);
+      if (typeof updateVideoStatsOverlay === 'function') {
+        updateVideoStatsOverlay(compactLine, { compact: true });
+      } else {
+        $('#performance-stats').css('display', 'inline-block').text(compactLine);
+      }
+    }
   } else if (msg.indexOf('NoStatMsg: ') === 0) {
-    // Toggle the performance stats switch and save the state
-    if ($('#performanceStatsSwitch').prop('checked')) {
+    if (typeof onPerformanceStatsLevel === 'function') {
+      onPerformanceStatsLevel(0, true);
+    } else if ($('#performanceStatsSwitch').prop('checked')) {
       $('#performanceStatsBtn')[0].MaterialSwitch.off();
       savePerformanceStats();
       $('#performance-stats').css('display', 'none');
@@ -497,16 +548,25 @@ function handleMessage(msg) {
     }
     StreamMenu.refresh();
   } else if (msg.indexOf('StatMsg: ') === 0) {
-    // Toggle the performance stats switch and save the state
-    if (!$('#performanceStatsSwitch').prop('checked')) {
+    if ((typeof isInGame !== 'undefined' && !isInGame) ||
+        (typeof getPerformanceStatsLevel === 'function' && getPerformanceStatsLevel() !== 2)) {
+      return;
+    }
+    if (typeof onPerformanceStatsLevel === 'function') {
+      onPerformanceStatsLevel(2, true);
+    } else if (!$('#performanceStatsSwitch').prop('checked')) {
       $('#performanceStatsBtn')[0].MaterialSwitch.on();
       savePerformanceStats();
       $('#performance-stats').css('display', 'inline-block');
     }
     // Show the performance statistics overlay
-    var statsText = translateBackendMessage(msg.replace('StatMsg: ', ''));
+    var fullBody = msg.replace('StatMsg: ', '');
+    var parsedFull = typeof StatsOverlaySupport !== 'undefined'
+      ? StatsOverlaySupport.parseFullStats(fullBody)
+      : { point: null, text: fullBody };
+    var statsText = translateBackendMessage(parsedFull.text);
     if (typeof updateVideoStatsOverlay === 'function') {
-      updateVideoStatsOverlay(statsText);
+      updateVideoStatsOverlay(statsText, { compact: false, graphPoint: parsedFull.point });
     } else {
       $('#performance-stats').css('background', 'rgba(0, 0, 0, 0.5)');
       $('#performance-stats').text(statsText);
