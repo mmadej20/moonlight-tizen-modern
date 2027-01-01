@@ -594,5 +594,11 @@
   "IDR frame requests:": "Żądania klatek IDR:",
   "sent": "wysłano",
   "held": "wstrzymano",
-  "slowest answer": "najwolniejsza odpowiedź"
+  "slowest answer": "najwolniejsza odpowiedź",
+  "- Choose how apps are ordered in the library and Smart Hub. Favorites always appear first.": "- Wybierz kolejność aplikacji w bibliotece i Smart Hub. Ulubione zawsze wyświetlają się pierwsze.",
+  "Name (A–Z)": "Nazwa (A–Z)",
+  "Name (Z–A)": "Nazwa (Z–A)",
+  "Recently played": "Ostatnio uruchamiane",
+  "Host order": "Kolejność hosta",
+  "Favorite": "Ulubione"
 }

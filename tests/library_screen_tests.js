@@ -137,6 +137,8 @@ assert(/\.ui-tile__art \{[^}]*width: 260px;[^}]*height: 390px;/.test(uiCss));
 assert(/\.ui-tile\.current-game-active \.ui-tile__art \{[^}]*border-color: var\(--ui-ok\)/.test(uiCss));
 assert(/\.ui-tile\.current-game-active \.ui-tile__badge \{[^}]*display: inline-flex/.test(uiCss));
 assert(/\.ui-tile__badge \{[^}]*z-index: 1/.test(uiCss), 'the badge is above the picture');
+assert(/\.ui-tile\.is-favorite \.ui-tile__fav \{[^}]*display: inline-flex/.test(uiCss), 'favorite tile displays star badge');
+assert(screen.includes('data-i18n="Favorite"'), 'apps hints mention Favorite');
 assert(/-webkit-line-clamp: 2/.test(uiCss) && /\.ui-tile__cap \{[^}]*height: 60px/.test(uiCss), 'the title has the room of two lines whatever it is');
 assert(/\.ui-empty, \.ui-empty\.hovered \{\s*background: none/.test(uiCss));
 

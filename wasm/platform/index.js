@@ -158,7 +158,7 @@ function attachListeners() {
     const nativeEvent = event.originalEvent || event;
     logDiagnostic('Add Host text field: ' + event.type + ' trusted=' + nativeEvent.isTrusted + ' readOnly=' + this.readOnly);
   });
-  $('#sortAppsListSwitch').on('click', saveSortAppsList);
+  $('.sortAppsListMenu li').on('click', saveSortAppsList);
   $('#optimizeGamesSwitch').on('click', saveOptimizeGames);
   $('#quitAppAfterSwitch').on('click', saveQuitAppAfter);
   $('#removeAllHostsBtn').on('click', deleteAllHostsDialog);
@@ -247,6 +247,7 @@ function attachListeners() {
   registerMenu('selectVirtualDisplay', Views.SelectVirtualDisplayMenu);
   registerMenu('selectScaleFactor', Views.SelectScaleFactorMenu);
   registerMenu('selectStatsPosition', Views.SelectStatsPositionMenu);
+  registerMenu('selectSortAppsList', Views.SelectSortAppsListMenu);
 
   $(window).resize(fullscreenWasmModule);
 
@@ -599,6 +600,21 @@ function showHostsMode() {
   console.log('%c[index.js, showHostsMode]', 'color: green;', 'Entering "Show Hosts" mode.');
   if (typeof stopLaunchScreenGamepadCancel === 'function') {
     stopLaunchScreenGamepadCancel();
+  }
+  if (typeof appsGenerationGate !== 'undefined' && appsGenerationGate && typeof appsGenerationGate.cancel === 'function') {
+    appsGenerationGate.cancel();
+  }
+  if (typeof cancelBoxArtDownloads === 'function') {
+    cancelBoxArtDownloads();
+  }
+  if (typeof activeAppsHost !== 'undefined') {
+    activeAppsHost = null;
+  }
+  if (typeof activeAppsList !== 'undefined') {
+    activeAppsList = [];
+  }
+  if (typeof revokeBoxArtObjectUrls === 'function') {
+    revokeBoxArtObjectUrls();
   }
   setTvScreenSaver(true);
   $('#header-logo').show();
@@ -1759,6 +1775,13 @@ function deleteHostDialog(host) {
     saveHosts();
     // Remove the host from the preview app cache and update Smart Hub Preview
     delete _previewApps[host.serverUid];
+    try {
+      localStorage.removeItem('favoriteApps_' + host.serverUid);
+      localStorage.removeItem('recentApps_' + host.serverUid);
+      localStorage.removeItem('lastOpenedApp_' + host.serverUid);
+    } catch (storageError) {
+      // Storage cleanup failure must not block host deletion
+    }
     savePreviewApps();
     updatePreviewData();
     // If host removed, show snackbar message
@@ -1824,6 +1847,13 @@ function deleteAllHostsDialog() {
           // Remove the host from the hosts object
           removedHostUids[host.serverUid] = true;
           delete hosts[host.serverUid];
+          try {
+            localStorage.removeItem('favoriteApps_' + host.serverUid);
+            localStorage.removeItem('recentApps_' + host.serverUid);
+            localStorage.removeItem('lastOpenedApp_' + host.serverUid);
+          } catch (storageError) {
+            // Storage cleanup failure must not block deleting all hosts
+          }
           // Save the updated hosts (empty hosts object)
           saveHosts();
         }
@@ -1955,6 +1985,21 @@ function appSupportDialog() {
 // Handle layout elements when displaying the Settings view
 function showSettingsMode() {
   console.log('%c[index.js, showSettingsMode]', 'color: green;', 'Entering "Show Settings" mode.');
+  if (typeof appsGenerationGate !== 'undefined' && appsGenerationGate && typeof appsGenerationGate.cancel === 'function') {
+    appsGenerationGate.cancel();
+  }
+  if (typeof cancelBoxArtDownloads === 'function') {
+    cancelBoxArtDownloads();
+  }
+  if (typeof activeAppsHost !== 'undefined') {
+    activeAppsHost = null;
+  }
+  if (typeof activeAppsList !== 'undefined') {
+    activeAppsList = [];
+  }
+  if (typeof revokeBoxArtObjectUrls === 'function') {
+    revokeBoxArtObjectUrls();
+  }
   $('#header-logo').show();
   $('#main-header').show();
   $('#goBackBtn').show();
@@ -2784,6 +2829,157 @@ function stylizeBoxArts(freshApi, appIdsToStylize, appsGeneration) {
   });
 }
 
+var activeAppsHost = null;
+var activeAppsList = [];
+var activeBoxArtObjectUrls = [];
+
+function revokeBoxArtObjectUrls() {
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') {
+    activeBoxArtObjectUrls = [];
+    return;
+  }
+  while (activeBoxArtObjectUrls.length > 0) {
+    var url = activeBoxArtObjectUrls.pop();
+    try {
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      // Ignore already-revoked or invalid object URLs
+    }
+  }
+}
+
+function getAppSortOrder() {
+  var btn = typeof document !== 'undefined' ? document.getElementById('selectSortAppsList') : null;
+  var value = btn ? (btn.getAttribute('data-value') || (btn.dataset && btn.dataset.value)) : null;
+  if (typeof LibraryOrderSupport !== 'undefined') {
+    return LibraryOrderSupport.parseAppSortOrder(value);
+  }
+  return value === 'za' || value === 'recent' || value === 'host' ? value : 'az';
+}
+
+function applyAppSortOrder(value) {
+  var order = typeof LibraryOrderSupport !== 'undefined'
+    ? LibraryOrderSupport.parseAppSortOrder(value)
+    : (value === true ? 'za' : (value === 'za' || value === 'recent' || value === 'host' ? value : 'az'));
+  var btn = typeof $ === 'function' ? $('#selectSortAppsList') : null;
+  if (btn && btn.length) {
+    var item = $('.sortAppsListMenu li[data-value="' + order + '"]');
+    var label = item && item.length ? item.text() : order;
+    btn.text(label).attr('data-value', order).data('value', order);
+  }
+  return order;
+}
+
+function orderHostApps(appList, serverUid, explicitFavorites) {
+  if (!Array.isArray(appList)) {
+    return [];
+  }
+  var order = getAppSortOrder();
+  if (typeof LibraryOrderSupport !== 'undefined') {
+    var favorites = Array.isArray(explicitFavorites)
+      ? explicitFavorites
+      : LibraryOrderSupport.loadFavoriteApps(serverUid);
+    var recent = LibraryOrderSupport.loadRecentApps(serverUid);
+    return LibraryOrderSupport.orderAppList(appList, order, favorites, recent);
+  }
+  return sortTitles(appList.slice(), order === 'za' ? 'DESC' : 'ASC');
+}
+
+function recordRecentAppLaunch(host, app) {
+  if (!host || !host.serverUid || !app || typeof LibraryOrderSupport === 'undefined') {
+    return;
+  }
+  var updatedRecent = LibraryOrderSupport.recordRecentApp(
+    LibraryOrderSupport.loadRecentApps(host.serverUid),
+    app
+  );
+  LibraryOrderSupport.saveRecentApps(host.serverUid, updatedRecent);
+}
+
+function toggleFocusedAppFavorite() {
+  if ((typeof isInGame !== 'undefined' && isInGame) || (typeof isDialogOpen !== 'undefined' && isDialogOpen)) {
+    return false;
+  }
+  if (typeof Navigation !== 'undefined' && typeof Navigation.current === 'function' &&
+      typeof Views !== 'undefined' && Views.Apps && Navigation.current() !== Views.Apps) {
+    return false;
+  }
+  var appsScreen = typeof document !== 'undefined' ? document.getElementById('apps-screen') : null;
+  if (!appsScreen || (appsScreen.style && appsScreen.style.display === 'none')) {
+    return false;
+  }
+  if (!activeAppsHost || !Array.isArray(activeAppsList) || activeAppsList.length === 0) {
+    return false;
+  }
+  if (typeof LibraryOrderSupport === 'undefined' || typeof Views === 'undefined' || !Views.Apps || !Views.Apps.view) {
+    return false;
+  }
+  var currentTile = Views.Apps.view.current();
+  if (!currentTile || !currentTile.id) {
+    return false;
+  }
+  var appId = String(currentTile.id).replace(/^game-container-/, '');
+  var app = activeAppsList.find(function(candidate) {
+    return String(candidate.id) === appId;
+  });
+  if (!app) {
+    return false;
+  }
+  var serverUid = activeAppsHost.serverUid;
+  var favorites = LibraryOrderSupport.loadFavoriteApps(serverUid);
+  var result = LibraryOrderSupport.toggleFavoriteApp(favorites, app);
+  if (!LibraryOrderSupport.saveFavoriteApps(serverUid, result.favorites)) {
+    return false;
+  }
+
+  var grid = document.getElementById('game-grid');
+  var ordered = orderHostApps(activeAppsList, serverUid, result.favorites);
+  if (grid && typeof grid.appendChild === 'function') {
+    ordered.forEach(function(entry) {
+      var tile = document.getElementById('game-container-' + entry.id);
+      if (tile) {
+        if (tile.classList) {
+          tile.classList.toggle('is-favorite', LibraryOrderSupport.isAppFavorite(result.favorites, entry));
+        }
+        grid.appendChild(tile);
+      }
+    });
+  }
+
+  // Keep focus on the toggled tile at its new position
+  var nextIndex = -1;
+  for (var i = 0; i < ordered.length; i++) {
+    if (String(ordered[i].id) === appId) {
+      nextIndex = i;
+      break;
+    }
+  }
+  if (nextIndex >= 0) {
+    Views.Apps.view.index = nextIndex;
+    var movedTile = document.getElementById('game-container-' + appId);
+    if (movedTile) {
+      if (typeof centerInRow === 'function') {
+        centerInRow(movedTile, 'auto');
+      }
+      if (typeof movedTile.focus === 'function') {
+        try {
+          movedTile.focus({ preventScroll: true });
+        } catch (err) {
+          movedTile.focus();
+        }
+      }
+    }
+  }
+
+  // Keep Smart Hub Preview order synchronized with favorites
+  if (_isSmartHubSupported && _previewApps[serverUid] && Array.isArray(_previewApps[serverUid].apps)) {
+    _previewApps[serverUid].apps = orderHostApps(_previewApps[serverUid].apps, serverUid, result.favorites);
+    if (typeof savePreviewApps === 'function') savePreviewApps();
+    if (typeof updatePreviewData === 'function') updatePreviewData();
+  }
+  return true;
+}
+
 // Sort the app titles
 function sortTitles(list, sortOrder) {
   return list.sort((a, b) => {
@@ -2884,6 +3080,12 @@ function showApps(host) {
     $('#wasmSpinnerLogo').hide();
     $('#wasmSpinnerMessage').text(t('Loading Apps...'));
 
+    activeAppsHost = null;
+    activeAppsList = [];
+    // Release object URLs from the previous grid before clearing its DOM nodes
+    if (typeof revokeBoxArtObjectUrls === 'function') {
+      revokeBoxArtObjectUrls();
+    }
     // Remove all game container elements from the game grid and from any other div elements
     $('#game-grid').empty();
     $('div.game-container').remove();
@@ -2925,12 +3127,14 @@ function showApps(host) {
           return;
         }
 
-        // Find the existing switch element
-        const sortAppsListSwitch = document.getElementById('sortAppsListSwitch');
-        // Defines the sort order based on the state of the switch
-        const sortOrder = sortAppsListSwitch.checked ? 'DESC' : 'ASC';
-        // If game grid is populated, sort the app list
-        const sortedAppList = sortTitles(appList, sortOrder);
+        activeAppsHost = host;
+        activeAppsList = appList.slice();
+        const favoriteApps = typeof LibraryOrderSupport !== 'undefined'
+          ? LibraryOrderSupport.loadFavoriteApps(host.serverUid)
+          : [];
+        const sortedAppList = typeof orderHostApps === 'function'
+          ? orderHostApps(appList, host.serverUid)
+          : sortTitles(appList, 'ASC');
         $('#apps-count').text(t('Apps: %1$d', sortedAppList.length));
 
         var previewSnapshot = null;
@@ -2992,10 +3196,11 @@ function showApps(host) {
           // To mitigate this, we ensure that we don't add a duplicate box art.
           // This isn't perfect: there's lots of RTTs before the logic prevents anything.
           if ($('#game-container-' + app.id).length === 0) {
+            var isFavorite = typeof LibraryOrderSupport !== 'undefined' && LibraryOrderSupport.isAppFavorite(favoriteApps, app);
             // A tile: the box art with the title under it
             var gameContainer = $('<div>', {
               id: 'game-container-' + app.id,
-              class: 'game-container ui-tile',
+              class: 'game-container ui-tile' + (isFavorite ? ' is-favorite' : ''),
               role: 'link',
               tabindex: 0,
               'aria-label': app.title
@@ -3009,6 +3214,11 @@ function showApps(host) {
             gameArt.append($('<span>', {
               class: 'ui-pill ui-pill--ok ui-tile__badge',
               text: t('Running')
+            }));
+            gameArt.append($('<span>', {
+              class: 'ui-tile__fav',
+              'aria-hidden': 'true',
+              text: '\u2605'
             }));
 
             // The title is under the box art, on two lines at most
@@ -3055,8 +3265,18 @@ function showApps(host) {
               return !appsGenerationGate.isCurrent(appsGeneration);
             })).then(function(resolvedPromise) {
               var isCurrentView = appsGenerationGate.isCurrent(appsGeneration);
+              var isBlobUrl = typeof resolvedPromise === 'string' && resolvedPromise.indexOf('blob:') === 0;
               if (isCurrentView) {
+                if (isBlobUrl && typeof activeBoxArtObjectUrls !== 'undefined') {
+                  activeBoxArtObjectUrls.push(resolvedPromise);
+                }
                 boxArtPlaceholderImg.src = resolvedPromise;
+              } else if (isBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+                try {
+                  URL.revokeObjectURL(resolvedPromise);
+                } catch (revokeError) {
+                  // Ignore invalid object URL
+                }
               }
               // Keep updating this host's preview snapshot even if the user already entered a stream
               // (which cancels appsGenerationGate) so finished box arts are not lost for Smart Hub.
@@ -4468,6 +4688,15 @@ function showStreamMode() {
   if (typeof cancelBoxArtDownloads === 'function') {
     cancelBoxArtDownloads();
   }
+  if (typeof activeAppsHost !== 'undefined') {
+    activeAppsHost = null;
+  }
+  if (typeof activeAppsList !== 'undefined') {
+    activeAppsList = [];
+  }
+  if (typeof revokeBoxArtObjectUrls === 'function') {
+    revokeBoxArtObjectUrls();
+  }
 
   isInGame = true;
 
@@ -5247,6 +5476,9 @@ function startGame(host, appID, restartKind) {
             return;
           }
           showLaunchClientWarning($root);
+          if (!isRestart && typeof recordRecentAppLaunch === 'function') {
+            recordRecentAppLaunch(host, appToStart);
+          }
           streamLaunchAnsweredAt = Date.now();
           var sessionUrl = $root.find('sessionUrl0').text().trim();
           // Wait for lazy WASM workers and fresh host codec modes before native stream start
@@ -5346,6 +5578,9 @@ function startGame(host, appID, restartKind) {
           return;
         }
         showLaunchClientWarning($root);
+        if (!isRestart && typeof recordRecentAppLaunch === 'function') {
+          recordRecentAppLaunch(host, appToStart);
+        }
         streamLaunchAnsweredAt = Date.now();
         var sessionUrl = $root.find('sessionUrl0').text().trim();
         // Wait for lazy WASM workers and fresh host codec modes before native stream start
@@ -5872,25 +6107,27 @@ function saveIpAddressFieldMode() {
 }
 
 function saveSortAppsList() {
-  setTimeout(() => {
-    const chosenSortAppsList = $('#sortAppsListSwitch').parent().hasClass('is-checked');
-    console.log('%c[index.js, saveSortAppsList]', 'color: green;', 'Saving sort apps list state: ' + chosenSortAppsList);
-    storeData('sortAppsList', chosenSortAppsList, null);
+  var rawOrder = $(this).data('value');
+  var chosenOrder = typeof applyAppSortOrder === 'function'
+    ? applyAppSortOrder(rawOrder)
+    : (rawOrder === 'za' || rawOrder === 'recent' || rawOrder === 'host' ? rawOrder : 'az');
+  console.log('%c[index.js, saveSortAppsList]', 'color: green;', 'Saving sort apps list order: ' + chosenOrder);
+  storeData('sortAppsList', chosenOrder, null);
 
-    // Instantly update the Smart Hub Preview to reflect the new sort order
-    const sortOrder = chosenSortAppsList ? 'DESC' : 'ASC';
-    let updated = false;
-    Object.keys(_previewApps).forEach(function(serverUid) {
-      if (_previewApps[serverUid] && _previewApps[serverUid].apps) {
-        _previewApps[serverUid].apps = sortTitles(_previewApps[serverUid].apps, sortOrder);
-        updated = true;
-      }
-    });
-    if (updated) {
-      savePreviewApps();
-      updatePreviewData();
+  // Instantly update the Smart Hub Preview to reflect the new sort order and favorites
+  let updated = false;
+  Object.keys(_previewApps).forEach(function(serverUid) {
+    if (_previewApps[serverUid] && _previewApps[serverUid].apps) {
+      _previewApps[serverUid].apps = typeof orderHostApps === 'function'
+        ? orderHostApps(_previewApps[serverUid].apps, serverUid)
+        : sortTitles(_previewApps[serverUid].apps, chosenOrder === 'za' ? 'DESC' : 'ASC');
+      updated = true;
     }
-  }, 100);
+  });
+  if (updated) {
+    savePreviewApps();
+    updatePreviewData();
+  }
 }
 
 function saveOptimizeGames() {
@@ -6419,9 +6656,24 @@ function restoreDefaultsSettingsValues() {
   document.querySelector('#ipAddressFieldModeBtn').MaterialSwitch.off();
   storeData('ipAddressFieldMode', defaultIpAddressFieldMode, null);
 
-  const defaultSortAppsList = false;
-  document.querySelector('#sortAppsListBtn').MaterialSwitch.off();
+  const defaultSortAppsList = 'az';
+  if (typeof applyAppSortOrder === 'function') {
+    applyAppSortOrder(defaultSortAppsList);
+  }
   storeData('sortAppsList', defaultSortAppsList, null);
+  if (typeof _previewApps !== 'undefined' && _previewApps && typeof orderHostApps === 'function') {
+    let previewReordered = false;
+    Object.keys(_previewApps).forEach(function(serverUid) {
+      if (_previewApps[serverUid] && _previewApps[serverUid].apps) {
+        _previewApps[serverUid].apps = orderHostApps(_previewApps[serverUid].apps, serverUid);
+        previewReordered = true;
+      }
+    });
+    if (previewReordered) {
+      if (typeof savePreviewApps === 'function') savePreviewApps();
+      if (typeof updatePreviewData === 'function') updatePreviewData();
+    }
+  }
 
   const defaultOptimizeGames = false;
   document.querySelector('#optimizeGamesBtn').MaterialSwitch.off();
@@ -6749,12 +7001,8 @@ function loadUserDataCb() {
 
   console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored sortAppsList preferences.');
   getData('sortAppsList', function(previousValue) {
-    if (previousValue.sortAppsList == null) {
-      document.querySelector('#sortAppsListBtn').MaterialSwitch.off(); // Set the default state
-    } else if (previousValue.sortAppsList == false) {
-      document.querySelector('#sortAppsListBtn').MaterialSwitch.off();
-    } else {
-      document.querySelector('#sortAppsListBtn').MaterialSwitch.on();
+    if (typeof applyAppSortOrder === 'function') {
+      applyAppSortOrder(previousValue ? previousValue.sortAppsList : 'az');
     }
   });
 
@@ -7398,12 +7646,9 @@ function waitForHostAndNavigateToApp(serverUid, appId, appUuid) {
       // Host is online: check whether the requested app still exists
       host.getAppListWithCacheFlush().then(function(appList) {
         if (!isPreviewDeepLinkOperationCurrent(deepLinkGeneration, serverUid, host)) return;
-        // Find the existing switch element
-        const sortAppsListSwitch = document.getElementById('sortAppsListSwitch');
-        // Defines the sort order based on the state of the switch
-        const sortOrder = sortAppsListSwitch.checked ? 'DESC' : 'ASC';
-        // If game grid is populated, sort the app list
-        const sortedAppList = sortTitles(appList, sortOrder);
+        const sortedAppList = typeof orderHostApps === 'function'
+          ? orderHostApps(appList, serverUid)
+          : sortTitles(appList, 'ASC');
 
         if (_isSmartHubSupported) {
           // Preserve existing image paths from the previous preview cache
@@ -7694,9 +7939,9 @@ function syncPreviewAppsForHost(host, appList, forceUpdate) {
     return;
   }
 
-  var sortAppsListSwitch = document.getElementById('sortAppsListSwitch');
-  var sortOrder = (sortAppsListSwitch && sortAppsListSwitch.checked) ? 'DESC' : 'ASC';
-  var sortedAppList = sortTitles(appList, sortOrder);
+  var sortedAppList = typeof orderHostApps === 'function'
+    ? orderHostApps(appList, host.serverUid)
+    : sortTitles(appList, 'ASC');
   var existingEntry = _previewApps[host.serverUid];
   var oldApps = (existingEntry && existingEntry.apps) || [];
 

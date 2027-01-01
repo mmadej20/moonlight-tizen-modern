@@ -561,6 +561,29 @@ body {
     opacity: 1;
 }
 
+.ui-tile__fav {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    z-index: 1;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    background: var(--ui-scrim);
+    color: var(--ui-warn);
+    border: 2px solid var(--ui-moon);
+    font-size: 24px;
+    line-height: 1;
+    pointer-events: none;
+}
+
+.ui-tile.is-favorite .ui-tile__fav {
+    display: inline-flex;
+}
+
 .ui-tile:hover .ui-tile__art, .ui-tile:focus .ui-tile__art, .ui-tile.hovered .ui-tile__art {
     border-color: var(--ui-moon);
 }

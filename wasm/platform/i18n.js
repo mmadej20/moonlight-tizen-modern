@@ -216,6 +216,14 @@
         selectStatsPosition.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
       }
     }
+
+    const selectSortAppsList = document.getElementById('selectSortAppsList');
+    if (selectSortAppsList) {
+      const selectedItem = document.querySelector(`.sortAppsListMenu li[data-value="${selectSortAppsList.dataset.value}"]`);
+      if (selectedItem) {
+        selectSortAppsList.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
+      }
+    }
   }
 
   function refreshUI() {

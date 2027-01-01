@@ -594,5 +594,11 @@
   "IDR frame requests:": "IDR frame requests:",
   "sent": "sent",
   "held": "held",
-  "slowest answer": "slowest answer"
+  "slowest answer": "slowest answer",
+  "- Choose how apps are ordered in the library and Smart Hub. Favorites always appear first.": "- Choose how apps are ordered in the library and Smart Hub. Favorites always appear first.",
+  "Name (A–Z)": "Name (A–Z)",
+  "Name (Z–A)": "Name (Z–A)",
+  "Recently played": "Recently played",
+  "Host order": "Host order",
+  "Favorite": "Favorite"
 }

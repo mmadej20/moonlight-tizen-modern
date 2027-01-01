@@ -188,10 +188,51 @@ var boxArtDownloads = createRequestLimiter(2);
 // once and kept next to the original (which stays for the preview of the Smart Hub, and for the check of the default art).
 var BOX_ART_THUMBNAIL_WIDTH = 360;
 var BOX_ART_THUMBNAIL_QUALITY = 0.85;
+// Sunshine's default placeholder box art is exactly 680 bytes; skip SHA-256 hashing on all other files
+var SUNSHINE_DEFAULT_BOX_ART_BYTES = 680;
 // One copy is made at a time: decoding a big picture takes room, and tens of them at once take a lot
 var boxArtShrinks = createRequestLimiter(1);
 
-// Resolves with {dataUrl, bytes}: the copy as a JPEG, as the text that the page shows and as the bytes that are stored
+function canCreateBoxArtObjectUrl() {
+  return typeof URL !== 'undefined' && URL !== null && typeof URL.createObjectURL === 'function';
+}
+
+function createBoxArtObjectUrl(data, mimeType) {
+  if (!canCreateBoxArtObjectUrl()) {
+    return null;
+  }
+  try {
+    var blob = (typeof Blob !== 'undefined' && data instanceof Blob)
+      ? data
+      : new Blob([data], { type: mimeType });
+    return URL.createObjectURL(blob);
+  } catch (error) {
+    return null;
+  }
+}
+
+// Tracks box art invalidations (e.g. clearBoxArt) so deferred idle preview jobs never recreate deleted previews
+var boxArtInvalidationEpoch = 0;
+
+function readBlobBytes(blob) {
+  if (blob && typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer().then(function(buffer) {
+      return new Uint8Array(buffer);
+    });
+  }
+  return new Promise(function(resolve, reject) {
+    var reader = new FileReader();
+    reader.onload = function() {
+      resolve(new Uint8Array(reader.result));
+    };
+    reader.onerror = function() {
+      reject(reader.error || new Error('Failed to read thumbnail bytes'));
+    };
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+// Resolves with {url, dataUrl, bytes}: the copy as a JPEG object URL (or data URL fallback) and as the bytes stored
 function shrinkBoxArt(blob) {
   return boxArtShrinks.run(function() {
     var draw = function(source, sourceWidth, sourceHeight) {
@@ -208,13 +249,50 @@ function shrinkBoxArt(blob) {
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.imageSmoothingQuality = 'high';
       context.drawImage(source, 0, 0, canvas.width, canvas.height);
-      var dataUrl = canvas.toDataURL('image/jpeg', BOX_ART_THUMBNAIL_QUALITY);
-      var binary = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
-      var bytes = new Uint8Array(binary.length);
-      for (var i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
+      var encodeWithDataUrl = function() {
+        var dataUrl = canvas.toDataURL('image/jpeg', BOX_ART_THUMBNAIL_QUALITY);
+        var binary = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
+        var bytes = new Uint8Array(binary.length);
+        for (var i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        return { url: createBoxArtObjectUrl(bytes, 'image/jpeg'), dataUrl: dataUrl, bytes: bytes };
+      };
+      if (typeof canvas.toBlob === 'function') {
+        return new Promise(function(resolve, reject) {
+          var fallbackToDataUrl = function() {
+            try {
+              resolve(encodeWithDataUrl());
+            } catch (fallbackError) {
+              reject(fallbackError);
+            }
+          };
+          try {
+            canvas.toBlob(function(jpegBlob) {
+              if (!jpegBlob || jpegBlob.size === 0) {
+                fallbackToDataUrl();
+                return;
+              }
+              readBlobBytes(jpegBlob).then(function(bytes) {
+                var url = createBoxArtObjectUrl(jpegBlob, 'image/jpeg');
+                if (url) {
+                  resolve({ url: url, dataUrl: null, bytes: bytes });
+                  return;
+                }
+                var fallbackReader = new FileReader();
+                fallbackReader.onload = function() {
+                  resolve({ url: null, dataUrl: fallbackReader.result, bytes: bytes });
+                };
+                fallbackReader.onerror = fallbackToDataUrl;
+                fallbackReader.readAsDataURL(jpegBlob);
+              }, fallbackToDataUrl);
+            }, 'image/jpeg', BOX_ART_THUMBNAIL_QUALITY);
+          } catch (toBlobError) {
+            fallbackToDataUrl();
+          }
+        });
       }
-      return {dataUrl: dataUrl, bytes: bytes};
+      return encodeWithDataUrl();
     };
     if (typeof createImageBitmap === 'function') {
       // The picture is decoded off the main thread
@@ -916,12 +994,32 @@ NvHTTP.prototype = {
       var thumbnailFileName = 'boxart-' + appId + '-thumb.jpg';
 
       var queuePreview = function(dataUrl, source) {
-        var previewPromise = self.generatePreviewImage(dataUrl, appId).then(function(previewDataUrl) {
-          if (previewDataUrl) self.savePreviewImage(appId, previewDataUrl);
-        }, function(error) {
-          console.warn('%c[utils.js, getBoxArt]', 'color: gray;',
-            'Warning: Failed to generate Smart Hub Preview box art from ' + source +
-            ' for app ID ' + appId + ': ' + error);
+        var scheduledEpoch = boxArtInvalidationEpoch;
+        var previewPromise = new Promise(function(resolvePreview) {
+          var run = function() {
+            if (scheduledEpoch !== boxArtInvalidationEpoch) {
+              resolvePreview();
+              return;
+            }
+            self.generatePreviewImage(dataUrl, appId).then(function(previewDataUrl) {
+              if (previewDataUrl && scheduledEpoch === boxArtInvalidationEpoch) {
+                self.savePreviewImage(appId, previewDataUrl);
+              }
+              resolvePreview();
+            }, function(error) {
+              console.warn('%c[utils.js, getBoxArt]', 'color: gray;',
+                'Warning: Failed to generate Smart Hub Preview box art from ' + source +
+                ' for app ID ' + appId + ': ' + error);
+              resolvePreview();
+            });
+          };
+          if (typeof requestIdleCallback === 'function') {
+            requestIdleCallback(run, { timeout: 2000 });
+          } else if (typeof setTimeout === 'function') {
+            setTimeout(run, 0);
+          } else {
+            run();
+          }
         });
         if (!window.previewPromises) window.previewPromises = [];
         window.previewPromises.push(previewPromise);
@@ -961,10 +1059,20 @@ NvHTTP.prototype = {
               console.warn('%c[utils.js, getBoxArt]', 'color: gray;', 'Warning: Failed to store the smaller box art for app ID ' + appId + ': ' + error.message);
             }
           }
-          resolve(thumbnail.dataUrl);
+          resolve(thumbnail.url || thumbnail.dataUrl);
         }, function(error) {
           console.warn('%c[utils.js, getBoxArt]', 'color: gray;', 'Warning: Failed to make a smaller box art for app ID ' + appId + ', using the original: ' + (error && error.message));
-          resolve(originalDataUrl);
+          var fallbackUrl = createBoxArtObjectUrl(originalBlob, 'image/png');
+          if (fallbackUrl) {
+            resolve(fallbackUrl);
+          } else if (originalDataUrl) {
+            resolve(originalDataUrl);
+          } else {
+            var reader = new FileReader();
+            reader.onload = function() { resolve(reader.result); };
+            reader.onerror = function() { reject(reader.error || new Error('Failed to decode box art')); };
+            reader.readAsDataURL(new Blob([originalBlob], { type: 'image/png' }));
+          }
         });
       };
 
@@ -987,19 +1095,23 @@ NvHTTP.prototype = {
           stats.downloadMsTotal += took;
           stats.downloadMsMax = Math.max(stats.downloadMsMax, took);
           var blob = new Blob([boxArtBuffer], { type: 'image/png' });
+          console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning network-fetched box art: ', appId);
+          try {
+            tizen.filesystem.createDirectory(boxArtDir, true);
+            var fileHandleWrite = tizen.filesystem.openFile(boxArtDir + '/' + boxArtFileName, 'w');
+            fileHandleWrite.writeData(boxArtBuffer);
+            fileHandleWrite.close();
+            console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Saved original PNG box art: ' + boxArtFileName);
+          } catch (error) {
+            console.error('%c[utils.js, getBoxArt]', 'color: gray;', 'Error: Failed to cache original box art in ' + boxArtDir + ' for app ID ' + appId + ': ' + error.message);
+          }
+          if (!isSmartHubSupported && canCreateBoxArtObjectUrl()) {
+            deliver(blob, null, false);
+            return;
+          }
           var reader = new FileReader();
           reader.onload = function() {
             var dataUrl = reader.result;
-            console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning network-fetched box art: ', appId);
-            try {
-              tizen.filesystem.createDirectory(boxArtDir, true);
-              var fileHandleWrite = tizen.filesystem.openFile(boxArtDir + '/' + boxArtFileName, 'w');
-              fileHandleWrite.writeData(boxArtBuffer);
-              fileHandleWrite.close();
-              console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Saved original PNG box art: ' + boxArtFileName);
-            } catch (error) {
-              console.error('%c[utils.js, getBoxArt]', 'color: gray;', 'Error: Failed to cache original box art in ' + boxArtDir + ' for app ID ' + appId + ': ' + error.message);
-            }
             if (isSmartHubSupported) queuePreview(dataUrl, 'network');
             deliver(blob, dataUrl, false);
           };
@@ -1019,21 +1131,26 @@ NvHTTP.prototype = {
       };
 
       var processCachedBoxArt = function(fileContentInBlob) {
-        var reader = new FileReader();
-        reader.onload = function() {
-          var dataUrl = reader.result;
-          boxArtStats.cached += 1;
-          console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning storage-cached box art: ', appId);
-          if (!isSmartHubSupported) {
-            deliver(fileContentInBlob, dataUrl, true);
-            return;
-          }
-
+        boxArtStats.cached += 1;
+        console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning storage-cached box art: ', appId);
+        var needsPreview = false;
+        if (isSmartHubSupported) {
           try {
             var previewFileHandle = tizen.filesystem.openFile('documents/' + previewFileName, 'r');
             previewFileHandle.close();
             console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Smart Hub Preview box art file already cached: ' + previewFileName);
           } catch (previewReadError) {
+            needsPreview = true;
+          }
+        }
+        if (!needsPreview && canCreateBoxArtObjectUrl()) {
+          deliver(fileContentInBlob, null, true);
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function() {
+          var dataUrl = reader.result;
+          if (needsPreview) {
             queuePreview(dataUrl, 'storage');
           }
           deliver(fileContentInBlob, dataUrl, true);
@@ -1055,7 +1172,9 @@ NvHTTP.prototype = {
           }
 
           var sunshineDefaultBoxArtHash = 'd9164ebd069b5f735eb8efc557801778498da37f572ef70e3d35604739e6c613';
-          if (window.crypto && window.crypto.subtle && window.crypto.subtle.digest) {
+          // Sunshine's default placeholder is exactly 680 bytes; skip SHA-256 hashing on real cover art
+          if (fileContentInBlob.size === SUNSHINE_DEFAULT_BOX_ART_BYTES &&
+              window.crypto && window.crypto.subtle && window.crypto.subtle.digest) {
             var hashReader = new FileReader();
             hashReader.onload = function() {
               window.crypto.subtle.digest('SHA-256', hashReader.result).then(function(hashBuffer) {
@@ -1072,6 +1191,11 @@ NvHTTP.prototype = {
                   tizen.filesystem.deleteFile(boxArtDir + '/' + boxArtFileName);
                 } catch (deleteError) {
                   console.warn('%c[utils.js, getBoxArt]', 'color: gray;', 'Warning: Failed to delete cached default box art: ' + deleteError.message);
+                }
+                try {
+                  tizen.filesystem.deleteFile(boxArtDir + '/' + thumbnailFileName);
+                } catch (deleteThumbError) {
+                  console.warn('%c[utils.js, getBoxArt]', 'color: gray;', 'Warning: Failed to delete cached default thumbnail: ' + deleteThumbError.message);
                 }
                 try {
                   tizen.filesystem.deleteFile('documents/' + previewFileName);
@@ -1100,6 +1224,13 @@ NvHTTP.prototype = {
       // The smaller copy is enough, unless the preview of the Smart Hub is missing and has to be made from the original
       var thumbnailBlob = readThumbnail();
       if (thumbnailBlob && (!isSmartHubSupported || hasPreview())) {
+        var thumbnailUrl = createBoxArtObjectUrl(thumbnailBlob, 'image/jpeg');
+        if (thumbnailUrl) {
+          boxArtStats.cached += 1;
+          console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning storage-cached smaller box art: ', appId);
+          resolve(thumbnailUrl);
+          return;
+        }
         var thumbnailReader = new FileReader();
         thumbnailReader.onload = function() {
           boxArtStats.cached += 1;
@@ -1119,6 +1250,7 @@ NvHTTP.prototype = {
   // Clears cached box art and preview images from local storage.
   // Removes the private box art directory and preview files from the public documents directory.
   clearBoxArt: function() {
+    boxArtInvalidationEpoch += 1;
     return new Promise(function(resolve, reject) {
       var boxArtDir = 'wgt-private/' + this.getBoxArtDirName(); // Private storage directory for original box art
       var previewBoxArtDir = 'documents'; // Public storage directory so the background service can read it

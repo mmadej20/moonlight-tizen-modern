@@ -158,10 +158,11 @@ async function testCachedBlobAndReadFailureSettlement() {
 async function testSunshineDefaultBoxArtIsRefetchedPerHost() {
   const defaultHash = 'd9164ebd069b5f735eb8efc557801778498da37f572ef70e3d35604739e6c613';
   const digest = Uint8Array.from(defaultHash.match(/../g).map((value) => parseInt(value, 16))).buffer;
+  const placeholder680 = new Uint8Array(680);
   const harness = createContext({
-    cachedBlob: new Blob([new Uint8Array([1, 2, 3])]),
+    cachedBlob: new Blob([placeholder680]),
     networkBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
-    arrayBuffer: new Uint8Array([1, 2, 3]).buffer,
+    arrayBuffer: placeholder680.buffer,
     crypto: { subtle: { digest: () => Promise.resolve(digest) } },
   });
   const host = new harness.context.NvHTTP('host', 'client');
@@ -173,10 +174,69 @@ async function testSunshineDefaultBoxArtIsRefetchedPerHost() {
   await Promise.resolve();
 
   assert.strictEqual(harness.sent.length, 1,
-    'Sunshine default artwork is fetched again instead of remaining cached forever');
+    'Sunshine default artwork (680 bytes) is fetched again instead of remaining cached forever');
   assert(harness.deleted.includes('wgt-private/host/boxart-42.png'));
+  assert(harness.deleted.includes('wgt-private/host/boxart-42-thumb.jpg'),
+    'cached thumbnail for Sunshine default art is deleted too');
   assert(harness.deleted.includes('documents/preview-server-42.jpg'),
     'only this host\'s generated preview is invalidated');
+
+  // Non-680-byte cached files skip SHA-256 hashing completely
+  let digestCalls = 0;
+  const realArt = createContext({
+    cachedBlob: new Blob([new Uint8Array(700)]),
+    crypto: { subtle: { digest: () => { digestCalls += 1; return Promise.resolve(digest); } } },
+  });
+  const realHost = new realArt.context.NvHTTP('host', 'client');
+  realHost.serverUid = 'server';
+  await realHost.getBoxArt(43, false);
+  assert.strictEqual(digestCalls, 0, 'real cover art skips SHA-256 placeholder check');
+}
+
+async function testObjectUrlAndCanvasToBlob() {
+  const createdUrls = [];
+  const thumbCtx = createContext({ thumbnailBlob: new Blob([new Uint8Array([9, 8, 7])]) });
+  thumbCtx.context.URL = {
+    createObjectURL: (blob) => {
+      const url = 'blob:mock-' + createdUrls.length + '-' + blob.size;
+      createdUrls.push(url);
+      return url;
+    },
+    revokeObjectURL() {}
+  };
+  const thumbHost = new thumbCtx.context.NvHTTP('host', 'client');
+  assert.strictEqual(await thumbHost.getBoxArt(7, false), 'blob:mock-0-3', 'cached thumbnail uses URL.createObjectURL when available');
+
+  const blobCtx = createContext({ cachedBlob: new Blob([new Uint8Array([1, 2, 3])]), shrink: true });
+  blobCtx.context.URL = {
+    createObjectURL: () => 'blob:shrunk-thumb',
+    revokeObjectURL() {}
+  };
+  const origCreateElement = blobCtx.context.document.createElement;
+  blobCtx.context.document.createElement = function(tag) {
+    const el = origCreateElement(tag);
+    if (tag === 'canvas') {
+      el.toBlob = (cb) => cb(new Blob([new Uint8Array([4, 5, 6])], { type: 'image/jpeg' }));
+    }
+    return el;
+  };
+  const blobHost = new blobCtx.context.NvHTTP('host', 'client');
+  assert.strictEqual(await blobHost.getBoxArt(11, false), 'blob:shrunk-thumb', 'shrinkBoxArt prefers canvas.toBlob + object URL');
+  const saved = blobCtx.writes.find((entry) => entry.path === 'wgt-private/host/boxart-11-thumb.jpg');
+  assert(saved && Array.from(saved.value).join(',') === '4,5,6', 'toBlob bytes are persisted');
+
+  // If canvas.toBlob returns null, shrinkBoxArt falls back to canvas.toDataURL()
+  const nullBlobCtx = createContext({ cachedBlob: new Blob([new Uint8Array([1, 2, 3])]), shrink: true });
+  const origNullCreate = nullBlobCtx.context.document.createElement;
+  nullBlobCtx.context.document.createElement = function(tag) {
+    const el = origNullCreate(tag);
+    if (tag === 'canvas') {
+      el.toBlob = (cb) => cb(null);
+    }
+    return el;
+  };
+  assert.strictEqual(await new nullBlobCtx.context.NvHTTP('host', 'client').getBoxArt(12, false), 'data:image/jpeg;base64,AQID',
+    'null canvas.toBlob falls back to toDataURL instead of full PNG');
 }
 
 // The list shows a smaller copy of a box art: heavy pictures made moving through it heavy on the TV
@@ -250,6 +310,7 @@ async function main() {
   await testNetworkPngBytesAreWrittenDirectly();
   await testCachedBlobAndReadFailureSettlement();
   await testSunshineDefaultBoxArtIsRefetchedPerHost();
+  await testObjectUrlAndCanvasToBlob();
   await testListGetsTheSmallerCopy();
   await testLoopbackAddressesAreNeverPolledAsRemoteHosts();
   console.log('box_art_behavior_tests: PASS');

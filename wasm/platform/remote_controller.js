@@ -1,3 +1,44 @@
+// A held arrow key repeats faster than a slow TV presents focus changes, so repeats sent before the last arrow step
+// reached the screen are dropped. Capped at ARROW_REPEAT_DROP_MAX_MS so held keys still move if Event.timeStamp uses
+// a different clock than performance.now() or a frame never arrives.
+const ARROW_REPEAT_DROP_MAX_MS = 500;
+let arrowStepShownAt = 0;
+let arrowStepsPending = 0;
+let arrowStepAt = -Infinity;
+
+function isStaleArrowRepeat(e) {
+  if (!e || e.repeat !== true || typeof e.timeStamp !== 'number' || e.timeStamp <= 0) {
+    return false;
+  }
+  if (typeof performance === 'undefined' || typeof performance.now !== 'function') {
+    return false;
+  }
+  const now = performance.now();
+  // Skip stale comparison if Event.timeStamp uses an epoch clock instead of monotonic performance.now()
+  if (Math.abs(e.timeStamp - now) > 60000) {
+    return false;
+  }
+  return e.timeStamp < arrowStepShownAt && now - arrowStepAt < ARROW_REPEAT_DROP_MAX_MS;
+}
+
+function noteArrowStep() {
+  if (typeof requestAnimationFrame !== 'function' || typeof setTimeout !== 'function' ||
+      typeof performance === 'undefined' || typeof performance.now !== 'function') {
+    return;
+  }
+  arrowStepAt = performance.now();
+  arrowStepShownAt = Infinity;
+  arrowStepsPending++;
+  requestAnimationFrame(function() {
+    setTimeout(function() {
+      arrowStepsPending--;
+      if (arrowStepsPending === 0) {
+        arrowStepShownAt = performance.now();
+      }
+    }, 0);
+  });
+}
+
 // The TV follows the Enter key with a native click. For a text field that click is what opens the on-screen keyboard, and a click
 // that a script makes does not, so a text field keeps it.
 function opensKeyboardOnClick(element) {
@@ -7,6 +48,14 @@ function opensKeyboardOnClick(element) {
 function remoteControllerHandler(e) {
   isGamepadActive = false;
   const keyCode = e.keyCode;
+  const isArrowKey = keyCode === tvKey.KEY_UP || keyCode === tvKey.KEY_DOWN ||
+    keyCode === tvKey.KEY_LEFT || keyCode === tvKey.KEY_RIGHT;
+  if (isArrowKey && (typeof isInGame === 'undefined' || isInGame !== true)) {
+    if (isStaleArrowRepeat(e)) {
+      return;
+    }
+    noteArrowStep();
+  }
 
   switch (keyCode) {
     case tvKey.KEY_UP:
@@ -79,9 +128,13 @@ function remoteControllerHandler(e) {
       }
       break;
     case tvKey.KEY_YELLOW:
-      // Toggle performance stats overlay (ignored while launch or silent retry is still pending)
-      if (isInGame === true && !(typeof isStreamStartPending === 'function' && isStreamStartPending())) {
-        Module.toggleStats();
+      // Toggle performance stats overlay during a stream, or toggle favorite app in the library
+      if (typeof isInGame !== 'undefined' && isInGame === true) {
+        if (!(typeof isStreamStartPending === 'function' && isStreamStartPending())) {
+          Module.toggleStats();
+        }
+      } else if (!e.repeat && typeof toggleFocusedAppFavorite === 'function') {
+        toggleFocusedAppFavorite();
       }
       break;
     case tvKey.KEY_GREEN:

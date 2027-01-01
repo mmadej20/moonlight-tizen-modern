@@ -1289,9 +1289,40 @@ const Views = {
       unmark(this.view.current());
     },
   },
+  SelectSortAppsListMenu: {
+    isActive: () => isPopupMenuActive('sortAppsListMenu'),
+    view: new ListView(() =>
+      document.getElementById('sortAppsListMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectSortAppsList'), 250);
+    },
+    back: function() {
+      closeActiveVisibleMenu();
+      focusElement('selectSortAppsList');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
   HostSettings: {
     view: new ListView(() => [
-      'sortAppsListBtn',
+      'selectSortAppsList',
       'optimizeGamesBtn',
       'quitAppAfterBtn',
       'removeAllHostsBtn'
@@ -1762,7 +1793,7 @@ const Views = {
       setTimeout(() => focusElement('selectStatsPosition'), 250);
     },
     back: function() {
-      closePopupMenu('statsPositionMenu');
+      closeActiveVisibleMenu();
       focusElement('selectStatsPosition');
     },
     press: function() {},
@@ -2290,6 +2321,11 @@ const Views = {
       resolveElement('goBackBtn').click();
     },
     press: function() {},
+    menu: function() {
+      if (typeof toggleFocusedAppFavorite === 'function') {
+        toggleFocusedAppFavorite();
+      }
+    },
     switch: function() {
       // Bring the current tile to the middle of the row, for example when coming back from the stream
       centerInRow(this.view.current(), 'auto');
@@ -2628,6 +2664,7 @@ const Navigation = (function() {
     push: Stack.push,
     change: Stack.change,
     pop: Stack.pop,
+    current: Stack.get,
     start: State.start,
     stop: State.stop,
     // Makes sure that the next key is not spent on giving the focus back: for a view that opens in the middle of something else
