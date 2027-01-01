@@ -2,6 +2,27 @@
 
 All notable changes to Moonlight Tizen Modern are documented in this file. This project is a fork of [brightcraft/moonlight-tizen](https://github.com/brightcraft/moonlight-tizen): its version numbers start again at 1.0.0, and what happened before the fork is kept below under [Upstream changelog](#upstream-changelog).
 
+## v1.30.0 (Pre-release)
+
+Port of improvements and fixes from [Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus) (`emperior/dev`, up to v2.4.0) into Moonlight Tizen Modern while preserving all Vibepollo / Apollo features and Samsung Smart Hub Preview sync.
+
+### Added
+- **Video & HDR10**: Static HDR10 metadata injection (HEVC SEI / AV1 metadata OBU), **3200×1800 (1800p)** resolution option, **250 Mbps** bitrate cap, and lazy WASM thread-pool initialization
+- **Audio**: Surround quality selector, EMSS audio stability improvements, 7.1 channel mapping fix, and Web Audio clock-sync / downmix improvements
+- **Input & Gamepads**: Controller type selector (`Auto`, `Xbox`, `PlayStation`, `Nintendo`), per-controller **Button mapping** and stick calibration screen, **Input test** screen, and rumble refresh/summary diagnostics
+- **Stream Menu Tools**: On-demand **Refresh picture (IDR)**, **Type text** input (`sendText` with UTF-8/control validation), **Keyboard shortcuts** subpanel, **Function keys (F1–F12)** grid, and reconnect bitrate fallback for hosts without live ABR
+- **Performance Statistics & Diagnostics**: 3-level overlay (**Off → Compact → Full**), microsecond frame timings (`PltGetMicroseconds`/`LiGetMicroseconds`), host vs. TV player frame-interval deviation/p95/off-cadence metrics, FEC/IDR/client-drop diagnostics, 60-bar RTT `<canvas>` graph with packet-loss markers, and 4-corner **Statistics position** dropdown (keeping Vibepollo host hardware metrics and audio stats lines in Full mode)
+- **Library UX**: Per-host **Favorites** (`YELLOW` key / gamepad `Y`, star badge, pinned first in both the library grid and Smart Hub Preview), 4-mode **Sort the list of apps** dropdown (`Name (A–Z)`, `Name (Z–A)`, `Recently played`, `Host order`) with legacy boolean migration, box art `URL.createObjectURL` rendering with revocation, 680-byte-only SHA-256 placeholder checks, `canvas.toBlob` thumbnails, idle preview generation, and `requestAnimationFrame`-gated arrow-key auto-repeat filtering
+
+### Changed
+- Default WASM build optimization level changed to **`-O3`** (override with `--build-arg OPT_LEVEL=-O2` or `-Os`)
+- Upgraded `moonlight-common-c` FEC repair, RTSP parser, network receive buffer handling, and IDR request limiting; added client Wi-Fi QoS toggles and silent stream retry logic
+- Added a self-signed PKCS12 `keytool` fallback in `Dockerfile` when Tizen Studio 6.1's bundled developer CA (expired 2027-01-01) fails during packaging (Apps2Samsung / Tizen Studio re-sign on install)
+
+### Security & Fixed
+- Security hardening, pairing/certificate verification fixes, dead-code cleanup, and Emscripten 1.39.4.7 fastcomp atomics/embind safety
+- Fixed stream-menu `tvScreenSaver` state tracking, Quit App dialog default-cancel focus, stale Compact/Full stats message reversion, concurrent `TogglePerformanceStats` level delivery ordering, dropdown `Back` trapping in `SelectSortAppsListMenu` / `SelectStatsPositionMenu`, premature `recentApps` recording, and stale `blob:` URL leaks on view switches
+
 ## v1.20.1
 
 ### Added

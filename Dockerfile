@@ -36,11 +36,26 @@ ENV PATH=/home/moonlight/tizen-studio/tools/ide/bin:/home/moonlight/tizen-studio
 
 FROM sdk AS builder
 
-# Prepare the Tizen certificate and security profiles for signing the application package
+# Prepare the Tizen certificate and security profiles for signing the application package.
+# Tizen Studio 6.1's bundled developer CA expires 2027-01-01; fall back to a self-signed PKCS12 keystore
+# via the bundled JDK keytool so builds keep succeeding after 2027-01-01 (Apps2Samsung / Tizen Studio re-sign on install).
 RUN tizen certificate \
 	-a Moonlight \
 	-f Moonlight \
-	-p 123456
+	-p 123456 || ( \
+	echo "WARN: tizen certificate failed; generating self-signed PKCS12 fallback (re-sign on install)." >&2 && \
+	mkdir -p /home/moonlight/tizen-studio-data/keystore/author && \
+	rm -f /home/moonlight/tizen-studio-data/keystore/author/Moonlight.p12 /home/moonlight/tizen-studio-data/keystore/author/Moonlight.pwd && \
+	/home/moonlight/tizen-studio/jdk/bin/keytool -genkeypair \
+		-keystore /home/moonlight/tizen-studio-data/keystore/author/Moonlight.p12 \
+		-storetype PKCS12 \
+		-storepass 123456 \
+		-keypass 123456 \
+		-alias Moonlight \
+		-keyalg RSA \
+		-keysize 2048 \
+		-validity 3650 \
+		-dname "CN=Moonlight, O=Moonlight" )
 RUN tizen security-profiles add \
 	-n Moonlight \
 	-a /home/moonlight/tizen-studio-data/keystore/author/Moonlight.p12 \

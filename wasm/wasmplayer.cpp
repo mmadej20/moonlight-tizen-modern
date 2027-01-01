@@ -166,6 +166,7 @@ static int s_FrameIntervalWindow = 0;
 static int s_FullStatsWindowsToSkip = 0;
 // Serializes the presses of the stats key, which come from the main thread and the gamepad thread
 static std::mutex s_StatsLevelMutex;
+static int FormatCompactVideoStatsMessage(const VIDEO_STATS& stats, char* output, size_t length);
 
 // When the last frame of the stream arrived, to measure the gap to the next one (0 before the first)
 static uint64_t s_LastFrameCallbackMs = 0;
@@ -1595,7 +1596,7 @@ static void DeliverCurrentStatsLevel(void) {
   if (!g_Instance) {
     return;
   }
-  const int current = g_Instance->m_PerformanceStatsLevel.load();
+  const int current = g_Instance->GetPerformanceStatsLevel();
   PostToJs(FormatPerformanceStatsLevelMessage(current));
   if (current == kPerformanceStatsOff) {
     PostToJs(std::string("NoStatMsg: "));
