@@ -2,26 +2,51 @@
 
 All notable changes to Moonlight Tizen Modern are documented in this file. This project is a fork of [brightcraft/moonlight-tizen](https://github.com/brightcraft/moonlight-tizen): its version numbers start again at 1.0.0, and what happened before the fork is kept below under [Upstream changelog](#upstream-changelog).
 
-## v1.30.0 (Pre-release)
+## v1.30.0
 
-Port of improvements and fixes from [Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus) (`emperior/dev`, up to v2.4.0) into Moonlight Tizen Modern while preserving all Vibepollo / Apollo features and Samsung Smart Hub Preview sync.
+Port of improvements and fixes from [Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus) (up to v2.4.0) and community forks into Moonlight Tizen Modern, while preserving all Vibepollo / Apollo features and Samsung Smart Hub Preview sync.
 
-### Added
-- **Video & HDR10**: Static HDR10 metadata injection (HEVC SEI / AV1 metadata OBU), **3200×1800 (1800p)** resolution option, **250 Mbps** bitrate cap, and lazy WASM thread-pool initialization
-- **Audio**: Surround quality selector, EMSS audio stability improvements, 7.1 channel mapping fix, and Web Audio clock-sync / downmix improvements
-- **Input & Gamepads**: Controller type selector (`Auto`, `Xbox`, `PlayStation`, `Nintendo`), per-controller **Button mapping** and stick calibration screen, **Input test** screen, and rumble refresh/summary diagnostics
-- **Stream Menu Tools**: On-demand **Refresh picture (IDR)**, **Type text** input (`sendText` with UTF-8/control validation), **Keyboard shortcuts** subpanel, **Function keys (F1–F12)** grid, and reconnect bitrate fallback for hosts without live ABR
-- **Performance Statistics & Diagnostics**: 3-level overlay (**Off → Compact → Full**), microsecond frame timings (`PltGetMicroseconds`/`LiGetMicroseconds`), host vs. TV player frame-interval deviation/p95/off-cadence metrics, FEC/IDR/client-drop diagnostics, 60-bar RTT `<canvas>` graph with packet-loss markers, and 4-corner **Statistics position** dropdown (keeping Vibepollo host hardware metrics and audio stats lines in Full mode)
-- **Library UX**: Per-host **Favorites** (`YELLOW` key / gamepad `Y`, star badge, pinned first in both the library grid and Smart Hub Preview), 4-mode **Sort the list of apps** dropdown (`Name (A–Z)`, `Name (Z–A)`, `Recently played`, `Host order`) with legacy boolean migration, box art `URL.createObjectURL` rendering with revocation, 680-byte-only SHA-256 placeholder checks, `canvas.toBlob` thumbnails, idle preview generation, and `requestAnimationFrame`-gated arrow-key auto-repeat filtering
+### What's New
+- **Video & HDR10** ([Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus), Moonlight Tizen Modern):
+  - Static HDR10 metadata injection (HEVC SEI / AV1 metadata OBU) and lazy WASM thread-pool initialization (from `moonlight-tizen-Plus`)
+  - **3200×1800 (1800p)** resolution option and **250 Mbps** bitrate cap (added in Moonlight Tizen Modern)
+  - Default WASM optimization changed to **`-O3`** (override with `--build-arg OPT_LEVEL=-O2` or `-Os`; from `moonlight-tizen-Plus`)
+- **Network & Protocol** ([Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus), [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c)):
+  - Upgraded `moonlight-common-c` FEC repair, RTSP parser, larger network receive buffers, and IDR request limiting
+  - Client **Prioritize picture on Wi-Fi** / **Prioritize sound on Wi-Fi** (QoS) toggles and silent stream retry logic
+- **Audio** ([Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus)):
+  - **Surround audio quality** selector, EMSS audio stability improvements, and Web Audio clock-sync / downmix improvements
+- **Input & Gamepads** ([Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus)):
+  - **Controller type sent to PC** selector (`Auto`, `Xbox`, `PlayStation`, `Nintendo`), per-controller **Button mapping** and stick calibration screen, **Input test** screen, and rumble refresh/summary diagnostics
+- **Stream Menu Tools** ([Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus)):
+  - On-demand **Refresh picture (IDR)**, **Type text…** input (`sendText` with UTF-8/control validation), **Shortcuts…** subpanel, **Function keys… (F1–F12)** grid, and reconnect bitrate fallback for hosts without live ABR
+- **Performance Statistics & Diagnostics**:
+  - 3-level overlay (**Off → Compact → Full**) — inspired by [moonlight-tv](https://github.com/mariotaku/moonlight-tv) / Artemis / StreamLight and ported via [Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus)
+  - 60-bar RTT / packet-loss `<canvas>` graph and inline graph payload — concept from [fidoboy/moonlight-tizen-ac3](https://github.com/fidoboy/moonlight-tizen-ac3) via `moonlight-tizen-Plus`
+  - Host vs. TV player frame-interval deviation, p95, and off-cadence metrics — concept from [samirmartins/moonlight-tizen](https://github.com/samirmartins/moonlight-tizen) via `moonlight-tizen-Plus`
+  - Microsecond frame timings (`PltGetMicroseconds`/`LiGetMicroseconds`), FEC/IDR/client-drop diagnostics, and 4-corner **Statistics position** dropdown (keeping [Nonary/Vibepollo](https://github.com/Nonary/Vibepollo) host hardware metrics and audio stats lines in Full mode)
+- **Library UX** ([Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus)):
+  - Per-host **Favorites** (`YELLOW` key / gamepad `Y`, star badge, pinned first in both the library grid and Smart Hub Preview)
+  - 4-mode **Sort the list of apps** dropdown (`Name (A–Z)`, `Name (Z–A)`, `Recently played`, `Host order`) with legacy boolean migration
+  - Box art `URL.createObjectURL` rendering with revocation, 680-byte-only SHA-256 placeholder checks, `canvas.toBlob` thumbnails, idle preview generation, and `requestAnimationFrame`-gated arrow-key auto-repeat filtering
 
-### Changed
-- Default WASM build optimization level changed to **`-O3`** (override with `--build-arg OPT_LEVEL=-O2` or `-Os`)
-- Upgraded `moonlight-common-c` FEC repair, RTSP parser, network receive buffer handling, and IDR request limiting; added client Wi-Fi QoS toggles and silent stream retry logic
-- Added a self-signed PKCS12 `keytool` fallback in `Dockerfile` when Tizen Studio 6.1's bundled developer CA (expired 2027-01-01) fails during packaging (Apps2Samsung / Tizen Studio re-sign on install)
+### Fixed
+- **Security, pairing, and stability** ([Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus)): pairing/certificate verification hardening, dead-code cleanup, and Emscripten 1.39.4.7 fastcomp atomics/embind safety
+- **Audio 7.1 mapping** ([Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus)): fixed 7.1 surround channel mapping order and EMSS edge cases
+- **Stream Menu, stats, and library regressions** ([Emperior90/moonlight-tizen-Plus](https://github.com/Emperior90/moonlight-tizen-Plus), Moonlight Tizen Modern): fixed `tvScreenSaver` state tracking, Quit App dialog default-cancel focus, stale Compact/Full stats message reversion, concurrent `TogglePerformanceStats` level delivery ordering, dropdown `Back` trapping in `SelectSortAppsListMenu` / `SelectStatsPositionMenu`, premature `recentApps` recording, and stale `blob:` URL leaks on view switches
+- **Emscripten 1.39.4.7 `-O3` compilation** (Moonlight Tizen Modern): added forward declaration for `FormatCompactVideoStatsMessage` and read-only `GetPerformanceStatsLevel()` getter in `wasm/moonlight_wasm.hpp` / `wasm/wasmplayer.cpp`
+- **TV hardware testing UI & Vibepollo metrics polish** (Moonlight Tizen Modern):
+  - Styled **Configure** (`#buttonMappingBtn`) and **Open test** (`#inputTestBtn`) with theme tokens (`--ui-bg`, `--ui-text`, `--ui-moon` focus border) instead of black default MDL text
+  - Added focus-ring padding and `scroll-margin` inside `.ui-modal-list` and Stream Menu lists/subpanels, and tightened Stream Menu vertical spacing so all 9 main items fit above **Disconnect** without clipping
+  - Moved launch-screen cancel hint (`.ui-loading-hint`) lower (`top: 196px`) away from the center spinner text
+  - Tightened performance stats and connection warnings corner insets to `24px` top/bottom and `28px` left/right
+  - Added `getActiveStreamHost()` (`streamLaunchHost || api`), generation-guarded polling, Compact/Full gating, `resetStreamLoadingUi()` cleanup, and diagnostic logging for Vibepollo `HardwareMetricsVersion` and `/api/hardware-metrics` poll failures
 
-### Security & Fixed
-- Security hardening, pairing/certificate verification fixes, dead-code cleanup, and Emscripten 1.39.4.7 fastcomp atomics/embind safety
-- Fixed stream-menu `tvScreenSaver` state tracking, Quit App dialog default-cancel focus, stale Compact/Full stats message reversion, concurrent `TogglePerformanceStats` level delivery ordering, dropdown `Back` trapping in `SelectSortAppsListMenu` / `SelectStatsPositionMenu`, premature `recentApps` recording, and stale `blob:` URL leaks on view switches
+### Additional Notes
+- **Packaging & signing (`Dockerfile`):** Tizen Studio 6.1's bundled developer CA expired on `2027-01-01`. `Dockerfile` now falls back to generating a self-signed PKCS12 author keystore via the bundled JDK `keytool` so builds keep succeeding; **Apps2Samsung** and **Tizen Studio** re-sign `.wgt` packages with your own Samsung certificate on install.
+- **Vibepollo host hardware metrics:** [Nonary/Vibepollo](https://github.com/Nonary/Vibepollo) (≥ 2.18.9) disables `hardware_metrics` by default (`<HardwareMetricsVersion>0</HardwareMetricsVersion>`). Enable `hardware_metrics` in Vibepollo's configuration to show live host CPU / GPU / temperature / encoder / VRAM stats in Full overlay mode.
+- **Bitrates above 100 Mbps:** Many Samsung TVs use a 100 Mbps Fast Ethernet port. For 100–250 Mbps streaming, use Wi-Fi 5/6 GHz or a USB Gigabit Ethernet adapter.
+- **Credits:** Major thanks to [Emperior90](https://github.com/Emperior90/moonlight-tizen-Plus), [brightcraft](https://github.com/brightcraft/moonlight-tizen), [fidoboy](https://github.com/fidoboy/moonlight-tizen-ac3), [samirmartins](https://github.com/samirmartins/moonlight-tizen), [Diogo8500](https://github.com/Diogo8500/moonlight-tizen), [fophillips](https://github.com/fophillips), [ruanformigoni](https://github.com/ruanformigoni), [moonlight-tv](https://github.com/mariotaku/moonlight-tv), [Nonary / Vibepollo](https://github.com/Nonary/Vibepollo), and [Apollo](https://github.com/ClassicOldSong/Apollo).
 
 ## v1.20.1
 
