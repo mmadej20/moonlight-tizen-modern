@@ -241,8 +241,11 @@ assert.strictEqual(support.normalizePosition(null), 'top-left');
     statsOverlayCompact: false,
     hostMetricsTimer: null,
     hostMetricsInFlight: false,
+    hostMetricsErrorLogged: false,
+    hostMetricsGeneration: 0,
     isInGame: true,
     api: null,
+    streamLaunchHost: null,
     $: jq,
     document: {
       documentElement: null,
@@ -369,8 +372,158 @@ assert(/#performance-stats\.is-compact/.test(cssSource));
 assert(/#connection-warnings\.is-left/.test(cssSource));
 assert(/#performance-stats\.stats-top-right/.test(cssSource));
 assert(/#performance-stats\.stats-bottom-right/.test(cssSource));
+assert(/#connection-warnings,\s*#performance-stats\s*\{[^}]*top:\s*24px;/.test(cssSource), 'stats overlay top inset tightened to 24px');
+assert(/#connection-warnings\s*\{[^}]*right:\s*28px;/.test(cssSource), 'connection warnings right inset tightened to 28px');
+assert(/#connection-warnings\.is-left\s*\{[^}]*left:\s*28px;/.test(cssSource), 'connection warnings left inset tightened to 28px');
+assert(/#performance-stats\s*\{[^}]*left:\s*28px;/.test(cssSource), 'stats overlay left inset tightened to 28px');
+assert(/#performance-stats\.stats-top-right,\s*#performance-stats\.stats-bottom-right\s*\{[^}]*right:\s*28px;/.test(cssSource), 'stats overlay right inset tightened to 28px');
+assert(/#performance-stats\.stats-bottom-left,\s*#performance-stats\.stats-bottom-right\s*\{[^}]*bottom:\s*24px;/.test(cssSource), 'stats overlay bottom inset tightened to 24px');
 
 // Preserve StreamMenu.refresh() call sites in messages.js
 assert.strictEqual((messagesSource.match(/StreamMenu\.refresh\(\);/g) || []).length, 2, 'StreamMenu.refresh() stays called in NoStatMsg and StatMsg');
 
-console.log('stats_overlay_tests: PASS');
+// Runtime tests for Vibepollo host hardware metrics helper, generation guard, error logging, and stats-level gating
+(async function testHostMetricsLifecycle() {
+  function extractFunction(source, name) {
+    const start = source.indexOf('function ' + name + '(');
+    assert(start >= 0, 'missing function ' + name);
+    let depth = 0;
+    for (let at = source.indexOf('{', start); at < source.length; at++) {
+      if (source[at] === '{') depth++;
+      if (source[at] === '}' && --depth === 0) return source.slice(start, at + 1);
+    }
+    throw new Error('unbalanced braces in ' + name);
+  }
+  const flush = () => new Promise((r) => setImmediate(r));
+  const logs = [];
+  let timerSeq = 1;
+  let cleared = [];
+  let rendered = 0;
+  let resolveOld;
+  let rejectOld;
+  let mode = 'ok';
+  let metricCalls = 0;
+  let abrCalls = 0;
+  const activeHost = {
+    hardwareMetricsVersion: 1,
+    isNvidiaServerSoftware: false,
+    getAbrCapabilities: () => { abrCalls++; return Promise.resolve({ runtimeBitrate: true }); },
+    getHardwareMetrics: () => {
+      metricCalls++;
+      if (mode === 'pending-resolve') return new Promise((r) => { resolveOld = r; });
+      if (mode === 'pending-reject') return new Promise((_, rej) => { rejectOld = rej; });
+      if (mode === 'fail') return Promise.reject(new Error('HTTP 409'));
+      return Promise.resolve({ cpu: { cpu_usage_percent: 42 } });
+    }
+  };
+  const staleApi = { hardwareMetricsVersion: 0, isNvidiaServerSoftware: false };
+  const ctx = {
+    isInGame: true,
+    api: staleApi,
+    streamLaunchHost: activeHost,
+    currentStream: {},
+    hostMetricsTimer: null,
+    hostMetricsInFlight: false,
+    hostMetricsErrorLogged: false,
+    hostMetricsGeneration: 0,
+    lastVideoStatsText: '',
+    lastHostMetricsText: '',
+    statsOverlayCompact: false,
+    currentPerformanceStatsLevel: 1,
+    StatsOverlaySupport: support,
+    StreamMenu: { isOpen: () => false, refresh() {} },
+    t: (s) => s,
+    $: () => ({ length: 1, prop: () => true, css() { return this; } }),
+    setInterval: () => timerSeq++,
+    clearInterval: (id) => cleared.push(id),
+    logDiagnostic: (msg) => logs.push(msg),
+    renderPerformanceStatsOverlay: () => { rendered++; },
+    formatHostHardwareMetrics: (d) => d && d.cpu ? ('Host CPU: ' + d.cpu.cpu_usage_percent + '%') : '',
+    savePerformanceStats() {},
+    Promise,
+    Math,
+    Number,
+    Boolean,
+    String
+  };
+  vm.createContext(ctx);
+  vm.runInContext([
+    'getActiveStreamHost', 'stopHostHardwareMetricsPolling', 'pollHostHardwareMetricsOnce',
+    'startHostHardwareMetricsPolling', 'onPerformanceStatsLevel', 'onStreamConnected'
+  ].map((n) => extractFunction(indexSource, n)).join('\n'), ctx);
+
+  // streamLaunchHost takes precedence over stale api for both ABR and host metrics
+  assert.strictEqual(ctx.getActiveStreamHost(), activeHost);
+  ctx.onStreamConnected();
+  await flush();
+  assert.strictEqual(abrCalls, 1, 'onStreamConnected queries ABR on streamLaunchHost');
+  assert.strictEqual(metricCalls, 0, 'onStreamConnected does not poll in Compact mode or before video stats');
+  assert(logs.includes('Host hardware metrics: v1'), 'logs HardwareMetricsVersion v1');
+
+  // Compact -> Full while statsOverlayCompact is still true must not trigger a discarded poll
+  ctx.statsOverlayCompact = true;
+  ctx.lastVideoStatsText = 'compact line';
+  ctx.onPerformanceStatsLevel(2);
+  assert.strictEqual(ctx.hostMetricsTimer, null, 'does not start polling while statsOverlayCompact is still true');
+
+  // Non-compact Full with video stats starts polling and renders host metrics
+  ctx.statsOverlayCompact = false;
+  ctx.onPerformanceStatsLevel(2);
+  await flush();
+  assert.strictEqual(metricCalls, 1);
+  assert.strictEqual(ctx.lastHostMetricsText, 'Host CPU: 42%');
+  assert.strictEqual(rendered, 1);
+
+  // Stale in-flight failure after stop+restart must be ignored (no spurious log, no timer interference)
+  ctx.stopHostHardwareMetricsPolling();
+  mode = 'pending-reject';
+  ctx.startHostHardwareMetricsPolling();
+  await flush();
+  ctx.stopHostHardwareMetricsPolling();
+  mode = 'ok';
+  ctx.startHostHardwareMetricsPolling();
+  rejectOld(new Error('late failure'));
+  await flush();
+  assert(!logs.some((m) => m.includes('late failure')), 'stale rejection ignored after generation bump');
+
+  // Stale in-flight success after stop+restart must not overwrite new metrics
+  ctx.stopHostHardwareMetricsPolling();
+  mode = 'pending-resolve';
+  ctx.startHostHardwareMetricsPolling();
+  await flush();
+  ctx.stopHostHardwareMetricsPolling();
+  mode = 'ok';
+  ctx.startHostHardwareMetricsPolling();
+  resolveOld({ cpu: { cpu_usage_percent: 99 } });
+  await flush();
+  assert.strictEqual(ctx.lastHostMetricsText, 'Host CPU: 42%', 'stale resolution ignored');
+
+  // One-shot error logging while polling remains active, reset on stop
+  ctx.stopHostHardwareMetricsPolling();
+  logs.length = 0;
+  mode = 'fail';
+  ctx.startHostHardwareMetricsPolling();
+  await flush();
+  ctx.pollHostHardwareMetricsOnce();
+  await flush();
+  const failLogs = logs.filter((m) => m.includes('Host hardware metrics poll failed: HTTP 409'));
+  assert.strictEqual(failLogs.length, 1, 'error logged once per polling session');
+  ctx.stopHostHardwareMetricsPolling();
+  assert.strictEqual(ctx.hostMetricsErrorLogged, false, 'error flag resets on stop');
+
+  // Disabled/negative version logs actual value and does not poll
+  logs.length = 0;
+  activeHost.hardwareMetricsVersion = 0;
+  ctx.onStreamConnected();
+  await flush();
+  assert(logs.includes('Host hardware metrics: disabled or unsupported on host (HardwareMetricsVersion=0)'));
+  activeHost.hardwareMetricsVersion = -1;
+  ctx.startHostHardwareMetricsPolling();
+  assert.strictEqual(ctx.hostMetricsTimer, null, 'negative version does not start polling');
+
+  assert(cleared.length > 0, 'clearInterval called on stop');
+  console.log('stats_overlay_tests: PASS');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

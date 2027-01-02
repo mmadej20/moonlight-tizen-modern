@@ -857,7 +857,8 @@ body {
 
 /* A button that does something */
 .setting-option #removeAllHostsBtn, .setting-option #navigationGuideBtn,
-.setting-option #checkUpdatesBtn, .setting-option #restartAppBtn {
+.setting-option #checkUpdatesBtn, .setting-option #restartAppBtn,
+.setting-option #buttonMappingBtn, .setting-option #inputTestBtn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -927,6 +928,11 @@ body {
 
 .setting-option #removeAllHostsBtn.hovered, .setting-option #removeAllHostsBtn:hover, .setting-option #removeAllHostsBtn:focus {
     border-color: var(--ui-bad);
+}
+
+.setting-option #buttonMappingBtn.hovered, .setting-option #buttonMappingBtn:hover, .setting-option #buttonMappingBtn:focus,
+.setting-option #inputTestBtn.hovered, .setting-option #inputTestBtn:hover, .setting-option #inputTestBtn:focus {
+    border-color: var(--ui-moon);
 }
 
 /* A switch: a track and a thumb, the thumb moves with a transform. The sentence that was beside it is the hint of the row
@@ -1822,7 +1828,7 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 
 .ui-loading-hint {
     position: absolute;
-    top: 104px;
+    top: 196px;
     left: 50%;
     width: 100vw;
     transform: translateX(-50%);
@@ -1874,7 +1880,7 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 
 #connection-warnings, #performance-stats {
     position: absolute;
-    top: 48px;
+    top: 24px;
     z-index: 3;
     padding: 14px 20px;
     border-radius: 14px;
@@ -1886,14 +1892,14 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 }
 
 #connection-warnings {
-    right: 64px;
+    right: 28px;
     font-size: 26px;
     font-weight: 700;
     box-shadow: 0 0 0 1px var(--ui-line), inset 4px 0 0 var(--ui-warn);
 }
 
 #performance-stats {
-    left: 64px;
+    left: 28px;
     max-width: 860px;
     padding: 10px 16px;
     font-size: 18px;
@@ -1931,18 +1937,18 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 }
 
 #performance-stats.stats-top-right, #performance-stats.stats-bottom-right {
-    right: 64px;
+    right: 28px;
     left: auto;
 }
 
 #performance-stats.stats-bottom-left, #performance-stats.stats-bottom-right {
     top: auto;
-    bottom: 48px;
+    bottom: 24px;
 }
 
 #connection-warnings.is-left {
     right: auto;
-    left: 64px;
+    left: 28px;
 }
 
 /* The switch of the dialog that wakes a PC has no highlight of its own besides this */
@@ -2091,7 +2097,7 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     display: flex;
     flex-direction: column;
     width: 680px;
-    padding: 44px 42px 36px;
+    padding: 28px 24px 24px;
     box-sizing: border-box;
     border-left: 2px solid var(--ui-line);
     background: var(--ui-panel);
@@ -2107,14 +2113,16 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     display: flex;
     align-items: center;
     gap: 14px;
-    font: 700 44px/1 var(--ui-font-display);
+    padding: 0 18px;
+    font: 700 38px/1 var(--ui-font-display);
     letter-spacing: -0.01em;
     flex: none;
 }
 
 .ui-streammenu__sub {
-    margin: 10px 0 0 50px;
-    font: 500 22px/1.2 var(--ui-font);
+    margin: 6px 0 0 68px;
+    padding-right: 18px;
+    font: 500 21px/1.2 var(--ui-font);
     color: var(--ui-mute);
     flex: none;
 }
@@ -2122,21 +2130,21 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 .ui-streammenu__list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-top: 24px;
+    gap: 4px;
+    margin-top: 12px;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-right: 6px;
+    overflow-x: hidden;
+    padding: 12px 18px;
 }
 
 .ui-streammenu__list--end {
     flex: none;
-    margin-top: 16px;
-    padding-top: 16px;
+    margin-top: 8px;
+    padding: 12px 18px 8px;
     border-top: 2px solid var(--ui-line);
     overflow-y: visible;
-    padding-right: 0;
 }
 
 .ui-streammenu__list[hidden] {
@@ -2149,18 +2157,19 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     align-items: center;
     gap: 18px;
     width: 100%;
-    min-height: 64px;
+    min-height: 54px;
     margin: 0;
-    padding: 8px 20px;
+    padding: 6px 18px;
     box-sizing: border-box;
     border-radius: var(--ui-r);
     border: 2px solid transparent;
     background: transparent;
     color: var(--ui-text);
-    font: 600 26px/1.15 var(--ui-font);
+    font: 600 24px/1.15 var(--ui-font);
     text-align: left;
     cursor: pointer;
     flex: none;
+    scroll-margin: 12px 0;
 }
 
 .ui-streammenu__item:hover, .ui-streammenu__item:focus, .ui-streammenu__item.hovered {
@@ -2195,8 +2204,8 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 }
 
 .ui-streammenu__note {
-    margin-top: 4px;
-    font: 500 22px/1.2 var(--ui-font);
+    margin-top: 2px;
+    font: 500 19px/1.15 var(--ui-font);
     color: var(--ui-mute);
 }
 
@@ -2263,11 +2272,18 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 .ui-streammenu__subpanel {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    margin-top: 24px;
+    gap: 14px;
+    margin-top: 14px;
+    padding: 12px 18px;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.ui-streammenu__subpanel > .ui-streammenu__list {
+    margin: 0 -18px;
+    padding: 12px 18px;
 }
 
 .ui-streammenu__subpanel[hidden] {
@@ -2344,6 +2360,7 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     color: var(--ui-text);
     font: 700 24px/1 var(--ui-font);
     cursor: pointer;
+    scroll-margin: 12px 0;
 }
 
 .ui-streammenu__keybtn:hover,
@@ -2409,8 +2426,10 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     flex-direction: column;
     gap: 10px;
     overflow-y: auto;
+    overflow-x: hidden;
     min-height: 0;
-    padding-right: 8px;
+    padding: 14px 20px;
+    margin: -14px -20px;
 }
 
 .ui-modal-row {
@@ -2429,6 +2448,7 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     cursor: pointer;
     box-sizing: border-box;
     --ui-r: 18px;
+    scroll-margin: 14px 0;
 }
 
 .ui-modal-row.hovered, .ui-modal-row:focus {

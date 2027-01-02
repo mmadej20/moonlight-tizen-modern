@@ -118,6 +118,21 @@ const read = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
     const dict = JSON.parse(read('wasm/static/locales/' + loc + '.json'));
     assert.deepStrictEqual(Object.keys(dict).sort(), enKeys.slice().sort(), loc + ' locale key parity');
   }
+
+  // TV feedback UI regressions: Control Settings action buttons theme & Button Mapping focus-ring padding
+  const uiCss = read('wasm/static/css/ui.css');
+  assert(
+    /\.setting-option\s+#buttonMappingBtn,\s*\.setting-option\s+#inputTestBtn\s*\{[^}]*background:\s*var\(--ui-bg\);[^}]*color:\s*var\(--ui-text\);/.test(uiCss),
+    'buttonMappingBtn and inputTestBtn use --ui-bg and --ui-text theme colors'
+  );
+  assert(
+    /\.setting-option\s+#buttonMappingBtn\.hovered[\s\S]*?border-color:\s*var\(--ui-moon\);/.test(uiCss),
+    'buttonMappingBtn and inputTestBtn highlight border with --ui-moon on focus'
+  );
+  assert(
+    /\.ui-modal-list\s*\{[^}]*overflow-x:\s*hidden;[^}]*padding:\s*14px\s+20px;[^}]*margin:\s*-14px\s+-20px;/.test(uiCss),
+    'ui-modal-list reserves 20px horizontal padding for focus outlines'
+  );
 }
 
 console.log('input_controller_tests: PASS');

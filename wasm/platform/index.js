@@ -3503,6 +3503,8 @@ var liveBitrateTimer = null;
 var liveBitratePendingKbps = null;
 var hostMetricsTimer = null;
 var hostMetricsInFlight = false;
+var hostMetricsErrorLogged = false;
+var hostMetricsGeneration = 0;
 var lastVideoStatsText = '';
 var lastAudioStatsText = '';
 var lastHostMetricsText = '';
@@ -3639,6 +3641,15 @@ function onPerformanceStatsLevel(level, skipRefresh) {
   } else {
     $('#performance-stats').css('display', 'inline-block');
   }
+  if (normalized === 2 && typeof isInGame !== 'undefined' && isInGame) {
+    var isCompact = typeof statsOverlayCompact !== 'undefined' && !!statsOverlayCompact;
+    var hasVideo = typeof lastVideoStatsText !== 'undefined' && !!lastVideoStatsText;
+    if (!isCompact && hasVideo && typeof startHostHardwareMetricsPolling === 'function') {
+      startHostHardwareMetricsPolling();
+    }
+  } else if (typeof stopHostHardwareMetricsPolling === 'function') {
+    stopHostHardwareMetricsPolling();
+  }
   if (!skipRefresh && typeof StreamMenu !== 'undefined' && StreamMenu && typeof StreamMenu.isOpen === 'function' && StreamMenu.isOpen()) {
     StreamMenu.refresh();
   }
@@ -3771,27 +3782,43 @@ function renderPerformanceStatsOverlay() {
   overlay.style.display = 'inline-block';
 }
 
+function getActiveStreamHost() {
+  if (typeof streamLaunchHost !== 'undefined' && streamLaunchHost) {
+    return streamLaunchHost;
+  }
+  return api || null;
+}
+
 function stopHostHardwareMetricsPolling() {
+  hostMetricsGeneration++;
   if (hostMetricsTimer) {
     clearInterval(hostMetricsTimer);
     hostMetricsTimer = null;
   }
   hostMetricsInFlight = false;
+  hostMetricsErrorLogged = false;
   lastHostMetricsText = '';
 }
 
 function pollHostHardwareMetricsOnce() {
-  if (!isInGame || !api || !api.hardwareMetricsVersion || typeof api.getHardwareMetrics !== 'function') {
+  var metricsHost = typeof getActiveStreamHost === 'function' ? getActiveStreamHost() : (api || null);
+  if (!isInGame || !metricsHost || !(metricsHost.hardwareMetricsVersion > 0) || typeof metricsHost.getHardwareMetrics !== 'function') {
     return;
   }
   if (hostMetricsInFlight) {
     return;
   }
+  var gen = hostMetricsGeneration;
   hostMetricsInFlight = true;
-  api.getHardwareMetrics().then(function(metrics) {
+  Promise.resolve().then(function() {
+    return metricsHost.getHardwareMetrics();
+  }).then(function(metrics) {
+    if (gen !== hostMetricsGeneration || !isInGame || !hostMetricsTimer) {
+      return;
+    }
     hostMetricsInFlight = false;
     var compact = typeof statsOverlayCompact !== 'undefined' && !!statsOverlayCompact;
-    if (!isInGame || !hostMetricsTimer || compact) {
+    if (compact) {
       return;
     }
     var formatted = formatHostHardwareMetrics(metrics);
@@ -3799,17 +3826,27 @@ function pollHostHardwareMetricsOnce() {
       lastHostMetricsText = formatted;
       renderPerformanceStatsOverlay();
     }
-  }).catch(function() {
+  }).catch(function(err) {
+    if (gen !== hostMetricsGeneration || !isInGame || !hostMetricsTimer) {
+      return;
+    }
     hostMetricsInFlight = false;
+    if (!hostMetricsErrorLogged) {
+      hostMetricsErrorLogged = true;
+      if (typeof logDiagnostic === 'function') {
+        logDiagnostic('Host hardware metrics poll failed: ' + (err && err.message ? err.message : err));
+      }
+    }
   });
 }
 
 function startHostHardwareMetricsPolling() {
-  if (hostMetricsTimer || !isInGame || !api || !api.hardwareMetricsVersion) {
+  var metricsHost = typeof getActiveStreamHost === 'function' ? getActiveStreamHost() : (api || null);
+  if (hostMetricsTimer || !isInGame || !metricsHost || !(metricsHost.hardwareMetricsVersion > 0)) {
     return;
   }
-  pollHostHardwareMetricsOnce();
   hostMetricsTimer = setInterval(pollHostHardwareMetricsOnce, 1500);
+  pollHostHardwareMetricsOnce();
 }
 
 function updateVideoStatsOverlay(text, options) {
@@ -3845,7 +3882,8 @@ function updateVideoStatsOverlay(text, options) {
     if (opts.graphPoint && graph) {
       graph.push(opts.graphPoint);
     }
-    if (isInGame && api && api.hardwareMetricsVersion > 0) {
+    var metricsHost = typeof getActiveStreamHost === 'function' ? getActiveStreamHost() : (api || null);
+    if (isInGame && metricsHost && metricsHost.hardwareMetricsVersion > 0) {
       startHostHardwareMetricsPolling();
     }
   }
@@ -3882,9 +3920,10 @@ function onStreamOverlayReset() {
 }
 
 function onStreamConnected() {
-  if (currentStream && api && typeof api.getAbrCapabilities === 'function' && !api.isNvidiaServerSoftware) {
+  var metricsHost = typeof getActiveStreamHost === 'function' ? getActiveStreamHost() : (api || null);
+  if (currentStream && metricsHost && typeof metricsHost.getAbrCapabilities === 'function' && !metricsHost.isNvidiaServerSoftware) {
     var connectedStream = currentStream;
-    api.getAbrCapabilities().then(function(caps) {
+    metricsHost.getAbrCapabilities().then(function(caps) {
       if (currentStream !== connectedStream) return;
       connectedStream.runtimeBitrateSupported = Boolean(caps && caps.runtimeBitrate);
       if (connectedStream.runtimeBitrateSupported) {
@@ -3899,7 +3938,19 @@ function onStreamConnected() {
       }
     });
   }
-  if ($('#performanceStatsSwitch').prop('checked') && api && api.hardwareMetricsVersion > 0) {
+  if (metricsHost && !metricsHost.isNvidiaServerSoftware && typeof logDiagnostic === 'function') {
+    if (metricsHost.hardwareMetricsVersion > 0) {
+      logDiagnostic('Host hardware metrics: v' + metricsHost.hardwareMetricsVersion);
+    } else {
+      logDiagnostic('Host hardware metrics: disabled or unsupported on host (HardwareMetricsVersion=' + (metricsHost.hardwareMetricsVersion || 0) + ')');
+    }
+  }
+  var isFullStats = typeof currentPerformanceStatsLevel !== 'undefined'
+    ? currentPerformanceStatsLevel === 2
+    : !!$('#performanceStatsSwitch').prop('checked');
+  var isCompact = typeof statsOverlayCompact !== 'undefined' && !!statsOverlayCompact;
+  var hasVideo = typeof lastVideoStatsText !== 'undefined' && !!lastVideoStatsText;
+  if (isFullStats && !isCompact && hasVideo && metricsHost && metricsHost.hardwareMetricsVersion > 0) {
     startHostHardwareMetricsPolling();
   }
 }
@@ -5023,6 +5074,9 @@ function resetStreamLoadingUi() {
   }
   if (typeof hideVolumeBar === 'function') {
     hideVolumeBar();
+  }
+  if (typeof stopHostHardwareMetricsPolling === 'function') {
+    stopHostHardwareMetricsPolling();
   }
   $('#connection-warnings, #performance-stats').css('display', 'none');
   $('#listener').removeClass('fullscreen');

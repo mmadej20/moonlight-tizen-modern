@@ -514,7 +514,10 @@ for (const file of [
 }
 assert(/\.ui-streammenu__list\[hidden\]\s*\{\s*display:\s*none;/.test(uiCss), 'hidden Stream Menu lists stay hidden');
 assert(/id="streamTextInput"[^>]*autocomplete="off"/.test(html), 'streamTextInput disables autocomplete');
-assert(/\.ui-loading-hint\s*\{[^}]*top:\s*104px;/.test(uiCss), 'loading hint clears two-line spinner messages');
+assert(/\.ui-loading-hint\s*\{[^}]*top:\s*196px;/.test(uiCss), 'loading hint sits well below spinner messages');
+assert(/\.ui-streammenu__list\s*\{[^}]*overflow-x:\s*hidden;[^}]*padding:\s*12px\s+18px;/.test(uiCss), 'Stream Menu list pads focus outlines horizontally');
+assert(/\.ui-streammenu__subpanel\s*>\s*\.ui-streammenu__list\s*\{[^}]*margin:\s*0\s+-18px;[^}]*padding:\s*12px\s+18px;/.test(uiCss), 'Stream Menu subpanel list avoids double padding');
+assert(/\.ui-streammenu__item\s*\{[^}]*min-height:\s*54px;/.test(uiCss), 'Stream Menu items fit above Disconnect without clipping');
 
 // Stage 6 review fix: StreamText vertical nav jumps from Send/Cancel to input and stops editing on leave
 {
