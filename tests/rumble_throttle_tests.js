@@ -169,6 +169,58 @@ function testStatsAreDescribedForTheLog() {
   assert.strictEqual(h.throttle.describe(), 'Rumble: received=2 played=2 coalesced=0 errors=0');
 }
 
+function testActiveRumbleRefreshesEveryFourSecondsAndStopsCleanly() {
+  const h = createHarness();
+  h.throttle.update(0, 0.6, 0.4);
+  assert.strictEqual(h.played.length, 1);
+  h.advance(3999);
+  assert.strictEqual(h.played.length, 1, 'does not refresh before 4 s');
+  h.advance(1);
+  assert.strictEqual(h.played.length, 2, 'refreshes active rumble at 4 s');
+  assert.deepStrictEqual(h.played[1], { at: 5000, index: 0, weak: 0.6, strong: 0.4 });
+  h.advance(4000);
+  assert.strictEqual(h.played.length, 3, 'keeps refreshing every 4 s while active');
+  assert(h.throttle.describe().includes('refreshed=2'), 'describe logs refreshed count');
+  // Stop cancels future refresh timers
+  h.throttle.update(0, 0, 0);
+  assert.strictEqual(h.played.length, 4);
+  h.advance(10000);
+  assert.strictEqual(h.played.length, 4, 'no refresh fires after stop');
+
+  // stopAll also cancels refresh timers beyond 4 s
+  h.throttle.update(1, 0.5, 0.5);
+  assert.strictEqual(h.played.length, 5);
+  h.throttle.stopAll();
+  assert.strictEqual(h.played.length, 6);
+  h.advance(10000);
+  assert.strictEqual(h.played.length, 6, 'stopAll cancels 4 s refresh timers');
+
+  // Synchronous throw stops re-scheduling refresh
+  const failH = createHarness({ play: () => { throw new Error('gone'); } });
+  failH.throttle.update(0, 0.5, 0.5);
+  failH.advance(10000);
+  assert.strictEqual(failH.played.length, 1, 'throwing play does not refresh forever');
+}
+
+function testPeriodicLogSummaryAggregatesEverySixtySeconds() {
+  const h = createHarness();
+  h.throttle.update(0, 0.5, 0.5);
+  assert.strictEqual(h.throttle.takeLogSummary(), null, 'no summary before 60 s');
+  h.advance(59999);
+  assert.strictEqual(h.throttle.takeLogSummary(), null);
+  h.advance(1);
+  const first = h.throttle.takeLogSummary();
+  assert(first && first.includes('received=1'), 'summary emitted at 60 s');
+  h.advance(60000);
+  assert.strictEqual(h.throttle.takeLogSummary(), null, 'no summary when no new events arrived');
+
+  // resetLogWindow prevents immediate summary after idling >60 s on menus
+  h.advance(120000);
+  h.throttle.resetLogWindow();
+  h.throttle.update(0, 0.7, 0.7);
+  assert.strictEqual(h.throttle.takeLogSummary(), null, 'resetLogWindow starts a fresh 60 s window');
+}
+
 (async () => {
   testAStartFromSilenceIsAppliedAtOnce();
   testRapidChangesAreCoalescedIntoTheLatestValue();
@@ -181,6 +233,8 @@ function testStatsAreDescribedForTheLog() {
   await testPlatformErrorsNeverBreakTheStream();
   testStopAllSilencesWhatPlaysAndCancelsTimers();
   testStatsAreDescribedForTheLog();
+  testActiveRumbleRefreshesEveryFourSecondsAndStopsCleanly();
+  testPeriodicLogSummaryAggregatesEverySixtySeconds();
   console.log('rumble_throttle_tests: PASS');
 })().catch((error) => {
   console.error(error);

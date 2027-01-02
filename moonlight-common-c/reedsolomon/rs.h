@@ -8,7 +8,6 @@ typedef struct _reed_solomon {
     int data_shards;
     int parity_shards;
     int shards;
-    unsigned char* m;
     unsigned char* parity;
 } reed_solomon;
 
@@ -30,12 +29,7 @@ void reed_solomon_release(reed_solomon* rs);
 int reed_solomon_encode(reed_solomon* rs, unsigned char** shards, int nr_shards, int block_size);
 
 /**
- * reconstruct a big size of buffer
- * input:
- * rs
- * nr_shards: assert(0 == nr_shards % rs->data_shards)
- * shards[nr_shards][block_size]
- * marks[nr_shards] marks as errors
+ * repair the lost data packets of one block, see rs.c
  * */
 int reed_solomon_reconstruct(reed_solomon* rs, unsigned char** shards, unsigned char* marks, int nr_shards, int block_size);
 #endif

@@ -9,12 +9,23 @@ const volume = require('../wasm/platform/volume.js');
 function createFixture(options) {
   options = options || {};
   const calls = [];
-  const state = { stats: !!options.stats, mouseSetting: options.mouseSetting !== false, mouseActive: false, volume: 40, muted: false, bitrateSupported: !!options.bitrateSupported, bitrateMbps: options.bitrateMbps || 60 };
+  const state = {
+    stats: !!options.stats,
+    mouseSetting: options.mouseSetting !== false,
+    mouseActive: false,
+    volume: 40,
+    muted: false,
+    bitrateSupported: !!options.bitrateSupported,
+    bitrateMode: options.bitrateMode || (options.bitrateSupported ? 'live' : 'disabled'),
+    bitrateMbps: options.bitrateMbps || 60,
+    pendingMbps: options.pendingMbps !== undefined ? options.pendingMbps : (options.bitrateMbps || 60)
+  };
   const modulePrototype = {
     setInputCaptured(captured) { calls.push('captured ' + captured); },
     toggleStats() { calls.push('toggleStats'); },
     toggleMouseEmulation() { calls.push('toggleMouseEmulation'); state.mouseActive = !state.mouseActive; },
     isMouseEmulationActive() { return state.mouseActive; },
+    requestIdrFrame() { calls.push('requestIdrFrame'); return true; },
     stopStream() { calls.push('stopStream'); }
   };
   const renders = [];
@@ -25,14 +36,16 @@ function createFixture(options) {
       read() { return { volume: state.volume, muted: state.muted }; }
     },
     bitrate: {
-      read() { return { supported: state.bitrateSupported, bitrateMbps: state.bitrateMbps }; },
-      adjust(deltaMbps) { calls.push('bitrate ' + deltaMbps); state.bitrateMbps += deltaMbps; }
+      read() { return { supported: state.bitrateSupported, mode: state.bitrateMode, bitrateMbps: state.bitrateMbps, pendingMbps: state.pendingMbps, note: '' }; },
+      adjust(deltaMbps) { calls.push('bitrate ' + deltaMbps); state.pendingMbps += deltaMbps; if (state.bitrateSupported) state.bitrateMbps += deltaMbps; },
+      apply() { calls.push('bitrateApply'); }
     },
     enter() { calls.push('enter'); if (options.enterThrows) throw new Error('enter failed'); },
     leave() { calls.push('leave'); if (options.leaveThrows) throw new Error('leave failed'); },
     render(model) { if (options.renderThrows) throw new Error('render failed'); renders.push(model); },
     statsOn: () => state.stats,
     mouseEnabled: () => state.mouseSetting,
+    openSubpanel: (id) => calls.push('subpanel ' + id),
     disconnect() { calls.push('disconnect'); },
     quit() { calls.push('quit'); },
     log(text) { calls.push('log ' + text); }
@@ -41,6 +54,7 @@ function createFixture(options) {
 }
 
 const ids = (model) => model.items.map((item) => item.id);
+const itemOf = (model, id) => model.items.find((item) => item.id === id);
 
 // Open and close: the input is taken before the page shows anything, and given back after the page has gone
 {
@@ -88,23 +102,36 @@ const ids = (model) => model.items.map((item) => item.id);
 {
   const { menu } = createFixture({ stats: true, bitrateSupported: true, bitrateMbps: 80 });
   const model = menu.model();
-  assert.deepStrictEqual(ids(model), ['resume', 'volume', 'bitrate', 'stats', 'mouse', 'disconnect', 'quit']);
-  assert.deepStrictEqual(model.items.map((item) => item.kind), ['action', 'level', 'level', 'toggle', 'toggle', 'action', 'action']);
-  assert.strictEqual(model.items[1].volume, 40);
-  assert.strictEqual(model.items[1].muted, false);
-  assert.strictEqual(model.items[2].enabled, true);
-  assert.strictEqual(model.items[2].bitrateMbps, 80);
-  assert.strictEqual(model.items[3].on, true);
-  assert.strictEqual(model.items[4].on, false);
-  assert.strictEqual(model.items[4].enabled, true);
+  assert.deepStrictEqual(ids(model), ['resume', 'volume', 'bitrate', 'stats', 'mouse', 'refresh', 'text', 'shortcuts', 'fkeys', 'disconnect', 'quit']);
+  assert.deepStrictEqual(model.items.map((item) => item.kind), ['action', 'level', 'level', 'toggle', 'toggle', 'action', 'action', 'action', 'action', 'action', 'action']);
+  assert.strictEqual(itemOf(model, 'volume').volume, 40);
+  assert.strictEqual(itemOf(model, 'volume').muted, false);
+  assert.strictEqual(itemOf(model, 'bitrate').enabled, true);
+  assert.strictEqual(itemOf(model, 'bitrate').mode, 'live');
+  assert.strictEqual(itemOf(model, 'bitrate').bitrateMbps, 80);
+  assert.strictEqual(itemOf(model, 'stats').on, true);
+  assert.strictEqual(itemOf(model, 'mouse').on, false);
+  assert.strictEqual(itemOf(model, 'mouse').enabled, true);
   assert(model.items.every((item) => item.enabled !== undefined));
+}
+
+// Non-ABR reconnect bitrate mode keeps the row enabled and routes apply()
+{
+  const { menu, calls } = createFixture({ bitrateSupported: false, bitrateMode: 'reconnect', bitrateMbps: 50 });
+  menu.open();
+  assert.strictEqual(itemOf(menu.model(), 'bitrate').enabled, true);
+  assert.strictEqual(itemOf(menu.model(), 'bitrate').mode, 'reconnect');
+  calls.length = 0;
+  menu.adjust('bitrate', 1);
+  menu.activate('bitrate');
+  assert.deepStrictEqual(calls, ['bitrate 5', 'bitrateApply']);
 }
 
 // The mouse of the controller works only when the setting is on, and then the item does nothing
 {
   const { menu, calls } = createFixture({ mouseSetting: false });
   menu.open();
-  assert.strictEqual(menu.model().items[4].enabled, false);
+  assert.strictEqual(itemOf(menu.model(), 'mouse').enabled, false);
   calls.length = 0;
   menu.activate('mouse');
   assert.deepStrictEqual(calls, [], 'a disabled item is not activated');
@@ -119,30 +146,61 @@ const ids = (model) => model.items.map((item) => item.id);
 
   menu.activate('mouse');
   assert.deepStrictEqual(calls, ['toggleMouseEmulation']);
-  assert.strictEqual(renders[renders.length - 1].items[4].on, true, 'the item shows the state at once');
+  assert.strictEqual(itemOf(renders[renders.length - 1], 'mouse').on, true, 'the item shows the state at once');
   menu.activate('mouse');
-  assert.strictEqual(renders[renders.length - 1].items[4].on, false);
+  assert.strictEqual(itemOf(renders[renders.length - 1], 'mouse').on, false);
 
   calls.length = 0;
   menu.activate('stats');
   assert.deepStrictEqual(calls, ['toggleStats']);
-  assert.strictEqual(renders[renders.length - 1].items[3].on, true, 'the toggle shows the new state before the stream says so');
+  assert.strictEqual(itemOf(renders[renders.length - 1], 'stats').on, true, 'the toggle shows the new state before the stream says so');
   menu.refresh();
-  assert.strictEqual(renders[renders.length - 1].items[3].on, false, 'and the state of the page wins when it arrives');
+  assert.strictEqual(itemOf(renders[renders.length - 1], 'stats').on, false, 'and the state of the page wins when it arrives');
   state.stats = true;
   menu.refresh();
-  assert.strictEqual(renders[renders.length - 1].items[3].on, true);
+  assert.strictEqual(itemOf(renders[renders.length - 1], 'stats').on, true);
+
+  {
+    const levelCalls = [];
+    const levelRenders = [];
+    let currentLevel = 0;
+    const levelMenu = support.createMenu({
+      module: { toggleStats: () => levelCalls.push('toggleStats'), setInputCaptured() {}, isMouseEmulationActive: () => false },
+      volume: { read: () => ({ volume: 50, muted: false }), adjust: () => ({ volume: 50, muted: false }) },
+      enter() {}, leave() {},
+      render: (m) => levelRenders.push(m),
+      statsOn: () => currentLevel > 0,
+      statsLevel: () => currentLevel,
+      mouseEnabled: () => true,
+      disconnect() {}, quit() {}, log() {}
+    });
+    levelMenu.open();
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').level, 0);
+    levelMenu.activate('stats');
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').level, 1);
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').on, true);
+    currentLevel = 1;
+    levelMenu.refresh();
+    levelMenu.activate('stats');
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').level, 2);
+    currentLevel = 2;
+    levelMenu.refresh();
+    levelMenu.activate('stats');
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').level, 0);
+    assert.strictEqual(itemOf(levelRenders[levelRenders.length - 1], 'stats').on, false);
+    assert.strictEqual(levelCalls.length, 3);
+  }
 
   calls.length = 0;
   menu.adjust('volume', 1);
   menu.adjust('volume', -1);
   assert.deepStrictEqual(calls, ['volume 5 menu', 'volume -5 menu'], 'a step of the volume row is five steps of the TV');
-  assert.strictEqual(renders[renders.length - 1].items[1].volume, 40);
+  assert.strictEqual(itemOf(renders[renders.length - 1], 'volume').volume, 40);
   calls.length = 0;
   menu.adjust('bitrate', 1);
   menu.adjust('bitrate', -1);
   assert.deepStrictEqual(calls, ['bitrate 5', 'bitrate -5'], 'a step of the bitrate row is 5 Mbps');
-  assert.strictEqual(renders[renders.length - 1].items[2].bitrateMbps, 50);
+  assert.strictEqual(itemOf(renders[renders.length - 1], 'bitrate').bitrateMbps, 50);
   calls.length = 0;
   menu.adjust('stats', 1);
   menu.adjust('resume', -1);
@@ -151,6 +209,12 @@ const ids = (model) => model.items.map((item) => item.id);
   menu.activate('volume');
   assert.deepStrictEqual(calls, [], 'A on the volume row does nothing');
 
+  menu.activate('text');
+  menu.activate('shortcuts');
+  menu.activate('fkeys');
+  assert.deepStrictEqual(calls, ['subpanel text', 'subpanel shortcuts', 'subpanel fkeys']);
+
+  calls.length = 0;
   menu.activate('disconnect');
   assert.deepStrictEqual(calls, ['disconnect'], 'the page decides how to end the stream');
   calls.length = 0;
@@ -158,9 +222,45 @@ const ids = (model) => model.items.map((item) => item.id);
   assert.deepStrictEqual(calls, ['quit']);
 
   calls.length = 0;
+  menu.activate('refresh');
+  assert.deepStrictEqual(calls, ['leave', 'captured false', 'requestIdrFrame'], 'refresh closes the menu and requests a keyframe');
+  assert.strictEqual(menu.isOpen(), false);
+
+  menu.open();
+  calls.length = 0;
   menu.activate('resume');
   assert.deepStrictEqual(calls, ['leave', 'captured false'], 'back to the game closes the menu');
   assert.strictEqual(menu.isOpen(), false);
+}
+
+// Key combo generation and text input validation helpers
+{
+  assert.deepStrictEqual(support.buildKeyComboEvents([0xA4, 0x0D]), [
+    { keyCode: 0xA4, action: 0x03, modifiers: 0x04 },
+    { keyCode: 0x0D, action: 0x03, modifiers: 0x04 },
+    { keyCode: 0x0D, action: 0x04, modifiers: 0x04 },
+    { keyCode: 0xA4, action: 0x04, modifiers: 0x00 }
+  ]);
+  assert.deepStrictEqual(support.buildKeyComboEvents([0x5B]), [
+    { keyCode: 0x5B, action: 0x03, modifiers: 0x08 },
+    { keyCode: 0x5B, action: 0x04, modifiers: 0x00 }
+  ]);
+  assert.strictEqual(Object.keys(support.STREAM_FUNCTION_KEYS).length, 12);
+  assert.strictEqual(support.STREAM_FUNCTION_KEYS.streamMenuKeyF1[0], 0x70);
+  assert.strictEqual(support.STREAM_FUNCTION_KEYS.streamMenuKeyF12[0], 0x7B);
+
+  assert.strictEqual(support.checkStreamText(''), support.TEXT_INPUT_EMPTY);
+  assert.strictEqual(support.checkStreamText('Hello Zażółć 🎮'), support.TEXT_INPUT_OK);
+  assert.strictEqual(support.checkStreamText('a'.repeat(1024)), support.TEXT_INPUT_OK);
+  assert.strictEqual(support.checkStreamText('a'.repeat(1025)), support.TEXT_INPUT_TOO_LONG);
+  assert.strictEqual(support.checkStreamText('€'.repeat(341)), support.TEXT_INPUT_OK);   // 1023 bytes
+  assert.strictEqual(support.checkStreamText('€'.repeat(342)), support.TEXT_INPUT_TOO_LONG); // 1026 bytes
+  assert.strictEqual(support.checkStreamText('\uD800'), support.TEXT_INPUT_INVALID); // lone high surrogate
+  assert.strictEqual(support.checkStreamText('\uDC00'), support.TEXT_INPUT_INVALID); // lone low surrogate
+  assert.strictEqual(support.checkStreamText('a\nb'), support.TEXT_INPUT_INVALID);
+  assert.strictEqual(support.checkStreamText('a\tb'), support.TEXT_INPUT_INVALID);
+  assert.strictEqual(support.checkStreamText('a\x7Fb'), support.TEXT_INPUT_INVALID);
+  assert.strictEqual(support.checkStreamText('a\x85b'), support.TEXT_INPUT_INVALID);
 }
 
 // A closed menu does not act, and does not draw
@@ -195,7 +295,7 @@ const ids = (model) => model.items.map((item) => item.id);
   const { menu, calls } = createFixture({ noModule: true });
   assert.doesNotThrow(() => { menu.open(); menu.activate('stats'); menu.activate('mouse'); menu.close(); });
   assert.deepStrictEqual(calls, ['enter', 'leave']);
-  assert.strictEqual(menu.model().items[4].on, false);
+  assert.strictEqual(itemOf(menu.model(), 'mouse').on, false);
 }
 
 // The state of the stream in the corner of the screen

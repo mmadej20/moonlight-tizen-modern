@@ -1,10 +1,13 @@
 #include "moonlight_wasm.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 
+#include "audio_catch_up.hpp"
 #include "audio_pipeline_diagnostics.hpp"
 #include "audio_sync.hpp"
+#include "opus_layout.hpp"
 #include "web_audio_decode.hpp"
 #include <emscripten.h>
 
@@ -38,6 +41,7 @@ static constexpr size_t kAudioSlotElements = kAudioSlotStride * MAX_CHANNEL_COUN
 // Jitter buffer target used by the Web Audio backend when the user has not selected one
 static constexpr int kDefaultAudioJitterMs = 100;
 
+// Holds decoded PCM samples (elements, not bytes) for one EMSS audio frame
 static std::vector<opus_int16> s_DecodeBuffer;
 
 static TimeStamp s_frameDuration;
@@ -58,6 +62,7 @@ static AudioSyncController s_AudioSyncController(
   kAudioHardWatermarkSeconds,
   kAudioSoftDropInterval
 );
+static AudioCatchUp s_AudioCatchUp;
 static AudioPipelineDiagnostics s_AudioPipelineDiagnostics;
 
 struct DecodeAppendResult {
@@ -75,11 +80,6 @@ static int s_WebAudioGeneration = 0;
 // Rotating pool of decoded frames for the Web Audio backend. This is statically allocated
 // because the scheduler on the main thread reads a slot asynchronously, so the memory must
 // stay valid for the lifetime of the application rather than that of a streaming session.
-//
-// The samples are stored per channel and already scaled to the -1.0 to 1.0 range that the Web
-// Audio API expects, so the main thread only has to copy them into an audio buffer. Converting
-// them here keeps that work on the audio thread, which is the one thread that Game Mode does
-// not load with the video packets that are submitted to the elementary media pipeline.
 static float s_AudioSlots[kAudioSlotCount][kAudioSlotElements];
 static int s_AudioSlotIndex = 0;
 
@@ -93,8 +93,11 @@ static int s_AudioSequence = 0;
 // Frames the Opus decoder rejected since the last time it was reported
 static int s_AudioDecodeErrors = 0;
 
+// Arrival time of the previous non-PLC packet on the audio thread (Web Audio pause detection)
+static std::chrono::steady_clock::time_point s_LastAudioDataTime;
+static bool s_HasLastAudioDataTime = false;
+
 static inline TimeStamp FrameDuration(double samplesPerFrame, double sampleRate) {
-  // Calculate the duration of a frame based on the number of samples per frame and the sample rate
   return TimeStamp(samplesPerFrame / sampleRate);
 }
 
@@ -160,18 +163,15 @@ static DecodeAppendResult DecodeAndAppendPacket(
   OpusMSDecoder* decoder, const unsigned char* sampleData, int sampleLength) {
   const auto decodeStart = std::chrono::steady_clock::now();
 
-  // Decode the incoming audio packet using Opus decoder
   const int decodeLen = opus_multistream_decode(
     decoder, sampleData, sampleLength,
-    s_DecodeBuffer.data(), s_samplesPerFrame, 0
+    s_DecodeBuffer.data(), static_cast<int>(s_samplesPerFrame), 0
   );
   const auto decodeEnd = std::chrono::steady_clock::now();
   const auto decodeUs = ElapsedUs(decodeStart, decodeEnd);
 
-  // Check if audio decoding failed
+  // Nothing is appended on decode failure, and the next successful decode overwrites the buffer
   if (decodeLen <= 0) {
-    // Reset the buffer contents to zero when decoding fails
-    s_DecodeBuffer.assign(s_DecodeBuffer.size(), 0);
     return {
       AudioPacketOutcome::DecodeFailed,
       decodeUs,
@@ -180,22 +180,28 @@ static DecodeAppendResult DecodeAndAppendPacket(
     };
   }
 
-  // Calculate desired buffer size in bytes for decoded audio data
-  size_t s_desiredBufferSize = sizeof(opus_int16) * decodeLen * s_channelCount;
+  const size_t decodedElements = static_cast<size_t>(decodeLen) * s_channelCount;
+  if (decodedElements > s_DecodeBuffer.size()) {
+    return {
+      AudioPacketOutcome::DecodeFailed,
+      decodeUs,
+      0,
+      0,
+    };
+  }
+  const size_t desiredBufferSize = sizeof(opus_int16) * decodedElements;
 
-  // Create an ElementaryMediaPacket and start decoding with the decoded audio data
   samsung::wasm::ElementaryMediaPacket pkt {
-    s_pktPts, // presentation timestamp
-    s_pktPts, // decoding timestamp
-    s_frameDuration, // packet duration
-    true, // bool value indicating if packet is a keyframe
-    s_desiredBufferSize, // packet size
-    s_DecodeBuffer.data(), // pointer to packet payload
-    0, 0, 0, 1, // packet of width, height, framerate numerator and framerate denominator
-    session_id // session identifier
+    s_pktPts,
+    s_pktPts,
+    s_frameDuration,
+    true,
+    desiredBufferSize,
+    s_DecodeBuffer.data(),
+    0, 0, 0, 1,
+    session_id
   };
 
-  // Attempt to append the packet to the audio track for rendering
   const auto appendStart = std::chrono::steady_clock::now();
   const auto appendResult = track->AppendPacket(pkt);
   const auto appendEnd = std::chrono::steady_clock::now();
@@ -205,7 +211,6 @@ static DecodeAppendResult DecodeAndAppendPacket(
 
   AudioPacketOutcome outcome;
   if (appendResult) {
-    // If successful, update the presentation timestamp for the next packet
     s_pktPts += s_frameDuration;
     outcome = AudioPacketOutcome::Appended;
   } else if (
@@ -222,20 +227,6 @@ static DecodeAppendResult DecodeAndAppendPacket(
     outcome = AudioPacketOutcome::AppendOtherFailure;
   }
 
-  if (outcome != AudioPacketOutcome::Appended) {
-    return {
-      outcome,
-      decodeUs,
-      appendUs,
-      appendResultCode,
-    };
-  }
-
-  // Resize decode buffer if it's smaller than the desired size
-  if (s_desiredBufferSize > s_DecodeBuffer.size()) {
-    s_DecodeBuffer.resize(s_desiredBufferSize);
-  }
-
   return {
     outcome,
     decodeUs,
@@ -245,23 +236,17 @@ static DecodeAppendResult DecodeAndAppendPacket(
 }
 
 static void DecodeAndScheduleFrame(OpusMSDecoder* decoder, const unsigned char* sampleData, int sampleLength) {
-  // Check if the Opus decoder failed to be created for this streaming session
   if (!decoder) {
     return;
   }
 
-  // Decode the incoming audio packet using Opus decoder. The whole slot is offered to the
-  // decoder rather than the negotiated frame size, so a packet that carries more audio than
-  // the RTSP negotiation announced is still decoded instead of being rejected.
+  const bool concealLoss = (sampleData == nullptr || sampleLength <= 0);
   int decodeLen = DecodeWebAudioPacket(
     decoder, sampleData, sampleLength,
     s_AudioPcm, static_cast<int>(s_samplesPerFrame), kAudioSlotStride
   );
 
-  // Check if audio decoding failed
   if (decodeLen <= 0) {
-    // Report the rejected packets in batches, as logging every one of them from the audio
-    // thread would cost more time than decoding them
     if (++s_AudioDecodeErrors % 100 == 1) {
       MoonlightInstance::ClLogMessage("The Opus decoder rejected %d audio packets, last with error %d\n",
         s_AudioDecodeErrors, decodeLen);
@@ -269,11 +254,8 @@ static void DecodeAndScheduleFrame(OpusMSDecoder* decoder, const unsigned char* 
     return;
   }
 
-  // Take the next slot of the pool so the scheduler still has time to read the previous ones
   float* slot = s_AudioSlots[s_AudioSlotIndex];
 
-  // Split the interleaved samples per channel and scale them to the -1.0 to 1.0 range that
-  // the Web Audio API expects, so the main thread only has to copy them out of the heap
   for (size_t channel = 0; channel < s_channelCount; channel++) {
     float* output = slot + channel * kAudioSlotStride;
     for (int sample = 0; sample < decodeLen; sample++) {
@@ -281,27 +263,45 @@ static void DecodeAndScheduleFrame(OpusMSDecoder* decoder, const unsigned char* 
     }
   }
 
-  // Advance to the next slot only once a frame was written, so a failed decode does not
-  // consume the protection window that the already scheduled frames rely on
   s_AudioSlotIndex = (s_AudioSlotIndex + 1) % kAudioSlotCount;
 
-  // Number this frame so the scheduler can report the ones that never reached the main thread
   int sequence = s_AudioSequence++;
 
-  // Hand the decoded samples to the audio scheduler running on the main thread. This is
-  // asynchronous, so the audio thread is never blocked waiting on the browser event loop.
+  int arrivalGapMs = 0;
+  if (!concealLoss) {
+    const auto now = std::chrono::steady_clock::now();
+    if (s_HasLastAudioDataTime) {
+      const long long gap = std::chrono::duration_cast<std::chrono::milliseconds>(now - s_LastAudioDataTime).count();
+      arrivalGapMs = static_cast<int>(std::max<long long>(0LL, std::min<long long>(gap, 3600000LL)));
+    }
+    s_LastAudioDataTime = now;
+    s_HasLastAudioDataTime = true;
+  }
+
   MAIN_THREAD_ASYNC_EM_ASM({
-    if (typeof _audReceiveFrame === 'function') {
-      _audReceiveFrame($0, $1, $2, $3, $4, $5, $6);
+    try {
+      if (typeof _audReceiveFrame === 'function') {
+        _audReceiveFrame($0, $1, $2, $3, $4, $5, $6, $7);
+      }
+    } catch (e) {
+      window._mlAudioFrameErrors = (window._mlAudioFrameErrors || 0) + 1;
+      if (window._mlAudioFrameErrors % 1000 === 1) {
+        console.error('%c[auddec.cpp, AudDecDecodeAndPlaySample]', 'color: gray;', 'Error: _audReceiveFrame() failed (' + window._mlAudioFrameErrors + ' times):', e);
+      }
     }
   }, (int)(size_t)slot, decodeLen, (int)s_channelCount, s_sampleRate,
-     (int)kAudioSlotStride, sequence, s_WebAudioGeneration);
+     (int)kAudioSlotStride, sequence, s_WebAudioGeneration, arrivalGapMs);
 }
 
 int MoonlightInstance::AudDecInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, void* context, int arFlags) {
   int rc;
 
   ClLogMessage("MoonlightInstance::AudDecInit\n");
+
+  char mappingText[32];
+  FormatOpusMapping(opusConfig->mapping, opusConfig->channelCount, mappingText, sizeof(mappingText));
+  ClLogMessage("Opus layout of the stream: channels %d, streams %d, coupled streams %d, mapping %s\n",
+    opusConfig->channelCount, opusConfig->streams, opusConfig->coupledStreams, mappingText);
 
   // Latch the audio backend selected for this streaming session
   s_AudioBackend = g_Instance->m_AudioBackend;
@@ -317,17 +317,20 @@ int MoonlightInstance::AudDecInit(int audioConfiguration, POPUS_MULTISTREAM_CONF
   s_pktPts = 0s;
 
   // Initialize samples per frame (240 or 480), channels count (2, 6, 8) and sample rate (48000)
-  s_samplesPerFrame = opusConfig->samplesPerFrame;
-  s_channelCount = opusConfig->channelCount;
+  if (opusConfig->samplesPerFrame <= 0 || opusConfig->channelCount <= 0 ||
+      opusConfig->channelCount > MAX_CHANNEL_COUNT) {
+    ClLogMessage("Invalid Opus audio parameters: %d samples, %d channels\n",
+      opusConfig->samplesPerFrame, opusConfig->channelCount);
+    return -1;
+  }
+  s_samplesPerFrame = static_cast<size_t>(opusConfig->samplesPerFrame);
+  s_channelCount = static_cast<size_t>(opusConfig->channelCount);
   s_sampleRate = opusConfig->sampleRate;
 
-  // Calculate buffer size in bytes for one decoded audio frame
-  size_t s_bufferSize = sizeof(opus_int16) * s_samplesPerFrame * s_channelCount;
+  // Size the decode buffer in samples (not bytes) for one decoded frame over all channels
+  s_DecodeBuffer.assign(s_samplesPerFrame * s_channelCount, 0);
 
-  // Resize the decode buffer based on the samples per frame and channels count
-  s_DecodeBuffer.resize(s_bufferSize);
-
-  // Calculate the frame duration based on the samples per frame (240) and sample rate (48000)
+  // Calculate the frame duration based on the samples per frame and sample rate
   s_frameDuration = FrameDuration(opusConfig->samplesPerFrame, opusConfig->sampleRate);
 
   if (g_Instance->m_OpusDecoder) {
@@ -335,22 +338,34 @@ int MoonlightInstance::AudDecInit(int audioConfiguration, POPUS_MULTISTREAM_CONF
     g_Instance->m_OpusDecoder = nullptr;
   }
 
-  // Create the Opus decoder with the provided configuration parameters
+  // Fix misrotated 7.1 normal-quality layout from Sunshine <= v2026.914 / Apollo / Vibepollo
+  unsigned char mapping[AUDIO_CONFIGURATION_MAX_CHANNEL_COUNT];
+  if (GetOpusDecoderMapping(opusConfig, mapping)) {
+    FormatOpusMapping(mapping, opusConfig->channelCount, mappingText, sizeof(mappingText));
+    ClLogMessage("Correcting misrotated 7.1 normal-quality Opus mapping to %s\n", mappingText);
+  }
+
+  rc = OPUS_OK;
   g_Instance->m_OpusDecoder = opus_multistream_decoder_create(
     opusConfig->sampleRate, opusConfig->channelCount,
     opusConfig->streams, opusConfig->coupledStreams,
-    opusConfig->mapping, &rc
+    mapping, &rc
   );
   if (rc != OPUS_OK || !g_Instance->m_OpusDecoder) {
+    ClLogMessage("Creating the Opus decoder failed with error %d (%s)\n", rc, opus_strerror(rc));
     if (g_Instance->m_OpusDecoder) {
       opus_multistream_decoder_destroy(g_Instance->m_OpusDecoder);
     }
     g_Instance->m_OpusDecoder = nullptr;
-    return -1;
+    s_DecodeBuffer.clear();
+    s_DecodeBuffer.shrink_to_fit();
+    return rc != OPUS_OK ? rc : -1;
   }
 
   s_AudioSyncController.Reset();
+  s_AudioCatchUp.Reset();
   s_AudioPipelineDiagnostics.Reset(SteadyNowUs());
+  s_HasLastAudioDataTime = false;
 
   // Flag indicating whether this is the first frame of audio to be decoded
   s_hasFirstFrame = false;
@@ -360,29 +375,26 @@ int MoonlightInstance::AudDecInit(int audioConfiguration, POPUS_MULTISTREAM_CONF
 
   // Prepare the audio scheduler when the Web Audio backend is selected
   if (s_AudioBackend == AudioBackend::WebAudio) {
-    // Refuse to stream audio that cannot fit in a slot of the pool, as writing a larger
-    // frame would corrupt the neighboring slots that are waiting to be scheduled
     if (s_samplesPerFrame > kAudioSlotStride || s_channelCount > MAX_CHANNEL_COUNT) {
       ClLogMessage("Decoded audio frames of %d samples over %d channels are too large for the Web Audio backend!\n",
         (int)s_samplesPerFrame, (int)s_channelCount);
+      opus_multistream_decoder_destroy(g_Instance->m_OpusDecoder);
+      g_Instance->m_OpusDecoder = nullptr;
+      s_DecodeBuffer.clear();
+      s_DecodeBuffer.shrink_to_fit();
       return -1;
     }
 
-    // Report the audio format the RTSP negotiation settled on, so that a packet duration other
-    // than the expected one can be told apart from the scheduler falling behind
     ClLogMessage("Negotiated %d samples per frame over %d channels at %d Hz, which is %.1f ms of audio per packet\n",
       (int)s_samplesPerFrame, (int)s_channelCount, s_sampleRate, s_frameDuration.count() * 1000.0);
 
-    // Start writing decoded frames at the beginning of the slot pool
     s_AudioSlotIndex = 0;
     s_AudioSequence = 0;
     s_AudioDecodeErrors = 0;
 
-    // Select the jitter buffer target requested by the user, or the default one when unset
     int audioJitterMs = g_Instance->m_AudioJitterMs > 0 ? g_Instance->m_AudioJitterMs : kDefaultAudioJitterMs;
     ClLogMessage("Selected the Web Audio backend with a jitter buffer of %d ms\n", audioJitterMs);
 
-    // Publish the jitter buffer target to the audio scheduler in platform/audio.js
     MAIN_THREAD_ASYNC_EM_ASM({
       if (typeof _audSetTargetMs === 'function') {
         _audSetTargetMs($0, $1);
@@ -400,13 +412,21 @@ void MoonlightInstance::AudDecCleanup(void) {
     s_AudioPipelineDiagnostics.Flush(SteadyNowUs())
   );
 
+  if (s_AudioCatchUp.skipped != 0) {
+    ClLogMessage("Skipped %u audio packets (%.0f ms of sound) that piled up after stalls; stalls: %u, kept up to %.0f ms\n",
+      s_AudioCatchUp.skipped,
+      s_AudioCatchUp.skipped * s_frameDuration.count() * 1000.0,
+      s_AudioCatchUp.stalls,
+      s_AudioCatchUp.target * 1000.0);
+  }
+  s_AudioCatchUp.Reset();
+  s_HasLastAudioDataTime = false;
+
   if (g_Instance->m_OpusDecoder) {
     opus_multistream_decoder_destroy(g_Instance->m_OpusDecoder);
     g_Instance->m_OpusDecoder = nullptr;
   }
 
-  // Stop the audio scheduler so it does not keep playing frames that were decoded
-  // before the streaming session ended
   if (s_AudioBackend == AudioBackend::WebAudio) {
     MAIN_THREAD_ASYNC_EM_ASM({
       if (typeof stopAudioScheduler === 'function') {
@@ -415,10 +435,7 @@ void MoonlightInstance::AudDecCleanup(void) {
     }, s_WebAudioGeneration);
   }
 
-  // Clear the decode buffer
   s_DecodeBuffer.clear();
-
-  // Shrink the decode buffer to fit its contents
   s_DecodeBuffer.shrink_to_fit();
 }
 
@@ -430,7 +447,6 @@ void MoonlightInstance::AudDecDecodeAndPlaySample(char* sampleData, int sampleLe
 
   // Check if the Web Audio backend is rendering this streaming session
   if (s_AudioBackend == AudioBackend::WebAudio) {
-    // Decode the audio packet and schedule it for playback on the main thread
     DecodeAndScheduleFrame(g_Instance->m_OpusDecoder,
       reinterpret_cast<unsigned char*>(sampleData), sampleLength
     );
@@ -439,26 +455,21 @@ void MoonlightInstance::AudDecDecodeAndPlaySample(char* sampleData, int sampleLe
 
   const auto callbackStart = std::chrono::steady_clock::now();
 
-  // Check if audio playback has not started
   if (!g_Instance->m_AudioStarted || !g_Instance->m_OpusDecoder) {
     return;
   }
 
-  // Check if this is the first audio frame
   if (!s_hasFirstFrame) {
-    // Record the time of the first frame
     s_firstAppend = callbackStart;
     s_AudioPipelineDiagnostics.Reset(SteadyNowUs());
-    // Update the flag to indicate that the first frame has been processed
     s_hasFirstFrame = true;
   }
 
-  // Get the current time and calculate the time elapsed since the first frame
   const auto now = callbackStart;
   TimeStamp ntp = now - s_firstAppend;
   const TimeStamp packetPts = s_pktPts;
   const auto sessionId = g_Instance->m_AudioSessionId.load();
-  const bool plc = sampleData == nullptr || sampleLength == 0;
+  const bool plc = sampleData == nullptr || sampleLength <= 0;
 
   if (s_AudioSyncEnabled) {
     const auto syncDecision = s_AudioSyncController.ObservePacket(ntp.count());
@@ -484,9 +495,49 @@ void MoonlightInstance::AudDecDecodeAndPlaySample(char* sampleData, int sampleLe
       );
       return;
     }
+  } else {
+    const double estimatedEnd = s_AudioSyncController.EstimatedEnd();
+    const bool catchingUp = s_AudioCatchUp.Update(ntp.count(), estimatedEnd);
+    const double targetBefore = s_AudioCatchUp.target;
+    const bool catchUpSkip = catchingUp && s_AudioCatchUp.Skips(ntp.count(), estimatedEnd);
+    if (s_AudioCatchUp.target != targetBefore) {
+      ClLogMessage("Another audio stall within %u minutes: kept backlog rises from %.0f to %.0f ms, PTS=%.03f NTP=%.03f\n",
+        static_cast<unsigned>(kAudioCatchUpRepeatSeconds / 60.0),
+        targetBefore * 1000.0,
+        s_AudioCatchUp.target * 1000.0,
+        packetPts.count(),
+        ntp.count());
+    }
+    if (catchUpSkip) {
+      if (s_AudioCatchUp.skipped % 100 == 1) {
+        ClLogMessage("Skipping audio backlog after stall beyond %.0f ms: %u packets, stalls: %u, PTS=%.03f NTP=%.03f\n",
+          s_AudioCatchUp.target * 1000.0,
+          s_AudioCatchUp.skipped,
+          s_AudioCatchUp.stalls,
+          packetPts.count(),
+          ntp.count());
+      }
+      const auto callbackEnd = std::chrono::steady_clock::now();
+      LogAudioPipelineSnapshot(
+        s_AudioPipelineDiagnostics.Record(
+          {
+            AudioPacketOutcome::HardDropped,
+            plc,
+            0,
+            0,
+            ElapsedUs(callbackStart, callbackEnd),
+            ntp.count() - packetPts.count(),
+            s_AudioSyncController.EstimatedLead(ntp.count()),
+            static_cast<int>(sessionId),
+            0,
+          },
+          SteadyNowUs()
+        )
+      );
+      return;
+    }
   }
 
-  // Decode and append the audio packet to the audio track
   const auto decodeOutcome = DecodeAndAppendPacket(&g_Instance->m_AudioTrack,
     sessionId, g_Instance->m_OpusDecoder,
     reinterpret_cast<unsigned char*>(sampleData), sampleLength
@@ -515,9 +566,6 @@ void MoonlightInstance::AudDecDecodeAndPlaySample(char* sampleData, int sampleLe
   );
 }
 
-// NOTE: The capabilities are updated before every connection in ConnectionThreadFunc, as the
-// Web Audio backend also announces CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION. The value
-// below is the one used by the EMSS backend, which is the default audio backend.
 AUDIO_RENDERER_CALLBACKS MoonlightInstance::s_ArCallbacks = {
   .init = MoonlightInstance::AudDecInit,
   .cleanup = MoonlightInstance::AudDecCleanup,

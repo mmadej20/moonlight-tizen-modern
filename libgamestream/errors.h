@@ -29,5 +29,6 @@
 #define GS_CANCELLED -7
 #define GS_RESPONSE_TOO_LARGE -8
 #define GS_TIMEOUT -9
+#define GS_PIN_WRONG -10
 
 #define GS_CERT_MISMATCH -100

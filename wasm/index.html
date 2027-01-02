@@ -126,6 +126,7 @@
                 <li class="mdl-menu__item" data-value="1280:720" data-i18n="1280 x 720 (720p)">1280 x 720 (720p)</li>
                 <li class="mdl-menu__item" data-value="1920:1080" data-i18n="1920 x 1080 (1080p)">1920 x 1080 (1080p)</li>
                 <li class="mdl-menu__item" data-value="2560:1440" data-i18n="2560 x 1440 (1440p)">2560 x 1440 (1440p)</li>
+                <li class="mdl-menu__item" data-value="3200:1800" data-i18n="3200 x 1800 (1800p)">3200 x 1800 (1800p)</li>
                 <li class="mdl-menu__item" data-value="3840:2160" data-i18n="3840 x 2160 (4K)">3840 x 2160 (4K)</li>
               </ul>
             </div>
@@ -152,8 +153,8 @@
               </div>
               <div class="videoBitrateMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectBitrate">
                 <span id="bitrateLowestValue">0.5</span>
-                <input type="range" id="bitrateSlider" class="mdl-slider mdl-js-slider" min="0.5" max="150" step="0.5" value="10">
-                <span id="bitrateHighestValue">150</span>
+                <input type="range" id="bitrateSlider" class="mdl-slider mdl-js-slider" min="0.5" max="250" step="0.5" value="10">
+                <span id="bitrateHighestValue">250</span>
               </div>
             </div>
             <div class="setting-option">
@@ -200,17 +201,18 @@
           <div id="hostSettings" class="settings-options">
             <div class="setting-option">
               <label data-i18n="Sort the list of apps">Sort the list of apps</label>
-              <span class="mdl-list__item-text-body" data-i18n="- Sorts the list of host apps from ascending order (A to Z) to descending order (Z to A) based on their titles.">
-                - Sorts the list of host apps from ascending order (A to Z) to descending order (Z to A) based on their titles.
+              <span class="mdl-list__item-text-body" data-i18n="- Choose how apps are ordered in the library and Smart Hub. Favorites always appear first.">
+                - Choose how apps are ordered in the library and Smart Hub. Favorites always appear first.
               </span>
               <div id="sortAppsListMenu">
-                <label id="sortAppsListBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="sortAppsListSwitch">
-                  <input type="checkbox" id="sortAppsListSwitch" class="mdl-switch__input">
-                  <span class="mdl-switch__label" data-i18n="Allow sorting the list of apps and games in descending order">
-                    Allow sorting the list of apps and games in descending order
-                  </span>
-                </label>
+                <button type="button" id="selectSortAppsList" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-value="az" data-i18n="Name (A–Z)">Name (A–Z)</button>
               </div>
+              <ul class="sortAppsListMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectSortAppsList">
+                <li class="mdl-menu__item" data-value="az" data-i18n="Name (A–Z)">Name (A–Z)</li>
+                <li class="mdl-menu__item" data-value="za" data-i18n="Name (Z–A)">Name (Z–A)</li>
+                <li class="mdl-menu__item" data-value="recent" data-i18n="Recently played">Recently played</li>
+                <li class="mdl-menu__item" data-value="host" data-i18n="Host order">Host order</li>
+              </ul>
             </div>
             <div class="setting-option">
               <label data-i18n="Optimize game settings">Optimize game settings</label>
@@ -330,6 +332,39 @@
                 </label>
               </div>
             </div>
+            <div id="controllerTypeOption" class="setting-option">
+              <label data-i18n="Controller type sent to PC">Controller type sent to PC</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Auto detects PlayStation, Xbox, or Nintendo controllers by ID. Override it if a game shows the wrong button prompts.">
+                - Auto detects PlayStation, Xbox, or Nintendo controllers by ID. Override it if a game shows the wrong button prompts.
+              </span>
+              <div id="controllerTypeMenu">
+                <button type="button" id="selectControllerType" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-value="Auto" data-i18n="Auto">Auto</button>
+              </div>
+              <ul class="controllerTypeMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectControllerType">
+                <li class="mdl-menu__item" data-value="Auto" data-i18n="Auto">Auto</li>
+                <li class="mdl-menu__item" data-value="Xbox" data-i18n="Xbox">Xbox</li>
+                <li class="mdl-menu__item" data-value="PlayStation" data-i18n="PlayStation">PlayStation</li>
+                <li class="mdl-menu__item" data-value="Nintendo" data-i18n="Nintendo">Nintendo</li>
+              </ul>
+            </div>
+            <div id="buttonMappingOption" class="setting-option">
+              <label data-i18n="Button mapping">Button mapping</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Remap buttons and calibrate worn sticks per controller for games. Menus and shortcuts always use physical buttons.">
+                - Remap buttons and calibrate worn sticks per controller for games. Menus and shortcuts always use physical buttons.
+              </span>
+              <div id="buttonMappingMenu">
+                <button type="button" id="buttonMappingBtn" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-i18n="Configure">Configure</button>
+              </div>
+            </div>
+            <div id="inputTestOption" class="setting-option">
+              <label data-i18n="Input test">Input test</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Live preview of remote key codes and connected controller buttons, triggers, and sticks.">
+                - Live preview of remote key codes and connected controller buttons, triggers, and sticks.
+              </span>
+              <div id="inputTestMenu">
+                <button type="button" id="inputTestBtn" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-i18n="Open test">Open test</button>
+              </div>
+            </div>
           </div>
           <div id="audioSettings" class="settings-options">
             <div class="setting-option">
@@ -362,6 +397,19 @@
                 <li class="mdl-menu__item" data-value="71Surround" data-i18n="7.1 Surround Sound">7.1 Surround Sound</li>
               </ul>
             </div>
+            <div id="surroundQualityOption" class="setting-option">
+              <label data-i18n="Surround audio quality">Surround audio quality</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Efficient uses 10 ms normal quality (256 kbps for 5.1, 450 kbps for 7.1) to reduce CPU load on the TV. High uses 5 ms high quality (1536 / 2048 kbps).">
+                - Efficient uses 10 ms normal quality (256 kbps for 5.1, 450 kbps for 7.1) to reduce CPU load on the TV. High uses 5 ms high quality (1536 / 2048 kbps).
+              </span>
+              <div id="surroundQualityMenu">
+                <button type="button" id="selectSurroundQuality" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-value="Efficient" data-i18n="Efficient">Efficient</button>
+              </div>
+              <ul class="surroundQualityMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectSurroundQuality">
+                <li class="mdl-menu__item" data-value="Efficient" data-i18n="Efficient">Efficient</li>
+                <li class="mdl-menu__item" data-value="High" data-i18n="High">High</li>
+              </ul>
+            </div>
             <div id="audioSyncOption" class="setting-option">
               <label data-i18n="Audio synchronization">Audio synchronization</label>
               <span class="mdl-list__item-text-body" data-i18n="- This can help reduce delays by keeping audio in sync for a consistent sound while streaming.">
@@ -385,9 +433,26 @@
                 <button type="button" id="selectAudioJitter" class="mdl-button mdl-js-button mdl-js-ripple-effect">100 ms</button>
               </div>
               <div class="audioJitterMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectAudioJitter">
-                <span id="jitterLowestValue">50</span>
-                <input type="range" id="jitterSlider" class="mdl-slider mdl-js-slider" min="50" max="500" step="25" value="100">
+                <span id="jitterLowestValue">25</span>
+                <input type="range" id="jitterSlider" class="mdl-slider mdl-js-slider" min="25" max="500" step="25" value="100">
                 <span id="jitterHighestValue">500</span>
+              </div>
+            </div>
+            <div id="audioClockSyncOption" class="setting-option">
+              <label>
+                <span data-i18n="Audio clock sync">Audio clock sync</span>
+                <span class="badge badge-experimental" data-i18n="Experimental">Experimental</span>
+              </label>
+              <span class="mdl-list__item-text-body" data-i18n="- Plays the sound up to 0.05 % faster or slower, which is inaudible, so that the audio delay stays at the jitter buffer instead of growing until sound is skipped.">
+                - Plays the sound up to 0.05 % faster or slower, which is inaudible, so that the audio delay stays at the jitter buffer instead of growing until sound is skipped.
+              </span>
+              <div id="audioClockSyncMenu">
+                <label id="audioClockSyncBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="audioClockSyncSwitch">
+                  <input type="checkbox" id="audioClockSyncSwitch" class="mdl-switch__input">
+                  <span class="mdl-switch__label" data-i18n="Keep Web Audio delay anchored to the jitter buffer">
+                    Keep Web Audio delay anchored to the jitter buffer
+                  </span>
+                </label>
               </div>
             </div>
             <div class="setting-option">
@@ -445,6 +510,20 @@
                 </label>
               </div>
             </div>
+            <div id="audioQosOption" class="setting-option">
+              <label data-i18n="Prioritize sound on Wi-Fi">Prioritize sound on Wi-Fi</label>
+              <span class="mdl-list__item-text-body" data-i18n="- On the home network, asks the PC to send the sound with priority (DSCP). Turn it off if only the sound crackles or drops out over Wi-Fi while the picture is clean: some routers handle prioritized sound badly.">
+                - On the home network, asks the PC to send the sound with priority (DSCP). Turn it off if only the sound crackles or drops out over Wi-Fi while the picture is clean: some routers handle prioritized sound badly.
+              </span>
+              <div id="audioQosMenu">
+                <label id="audioQosBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="audioQosSwitch">
+                  <input type="checkbox" id="audioQosSwitch" class="mdl-switch__input" checked>
+                  <span class="mdl-switch__label" data-i18n="Prioritize sound on Wi-Fi">
+                    Prioritize sound on Wi-Fi
+                  </span>
+                </label>
+              </div>
+            </div>
           </div>
           <div id="videoSettings" class="settings-options">
             <div class="setting-option">
@@ -471,6 +550,23 @@
                   <input type="checkbox" id="hdrModeSwitch" class="mdl-switch__input">
                   <span class="mdl-switch__label" data-i18n="Allow high dynamic range for vibrant colors and enhanced contrast">
                     Allow high dynamic range for vibrant colors and enhanced contrast
+                  </span>
+                </label>
+              </div>
+            </div>
+            <div class="setting-option" id="hdrMetadataOption">
+              <label>
+                <span data-i18n="HDR static metadata">HDR static metadata</span>
+                <span class="badge badge-experimental" data-i18n="Experimental">Experimental</span>
+              </label>
+              <span class="mdl-list__item-text-body" data-i18n="- Passes the HDR metadata of the display of the PC (peak brightness, color primaries) to the TV with every HEVC and AV1 keyframe, so that its HDR tone mapping matches. Disable it if HDR streams fail to start or look wrong.">
+                - Passes the HDR metadata of the display of the PC (peak brightness, color primaries) to the TV with every HEVC and AV1 keyframe, so that its HDR tone mapping matches. Disable it if HDR streams fail to start or look wrong.
+              </span>
+              <div id="hdrMetadataMenu">
+                <label id="hdrMetadataBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="hdrMetadataSwitch">
+                  <input type="checkbox" id="hdrMetadataSwitch" class="mdl-switch__input">
+                  <span class="mdl-switch__label" data-i18n="Pass host HDR10 static metadata with HEVC and AV1 keyframes">
+                    Pass host HDR10 static metadata with HEVC and AV1 keyframes
                   </span>
                 </label>
               </div>
@@ -549,6 +645,20 @@
                 <li class="mdl-menu__item" data-value="300">300%</li>
               </ul>
             </div>
+            <div id="videoQosOption" class="setting-option">
+              <label data-i18n="Prioritize picture on Wi-Fi">Prioritize picture on Wi-Fi</label>
+              <span class="mdl-list__item-text-body" data-i18n="- On the home network, asks the PC to send the picture with priority (DSCP), as before. Turn it off as a test if frames arrive slowly over Wi-Fi at a high bitrate: the PC then sends the picture like any other data. The sound has its own switch, Prioritize sound on Wi-Fi, in the Audio Settings.">
+                - On the home network, asks the PC to send the picture with priority (DSCP), as before. Turn it off as a test if frames arrive slowly over Wi-Fi at a high bitrate: the PC then sends the picture like any other data. The sound has its own switch, Prioritize sound on Wi-Fi, in the Audio Settings.
+              </span>
+              <div id="videoQosMenu">
+                <label id="videoQosBtn" class="mdl-switch mdl-js-switch mdl-js-ripple-effect" for="videoQosSwitch">
+                  <input type="checkbox" id="videoQosSwitch" class="mdl-switch__input" checked>
+                  <span class="mdl-switch__label" data-i18n="Prioritize picture on Wi-Fi">
+                    Prioritize picture on Wi-Fi
+                  </span>
+                </label>
+              </div>
+            </div>
           </div>
           <div id="advancedSettings" class="settings-options">
             <div class="setting-option">
@@ -604,6 +714,21 @@
                   </span>
                 </label>
               </div>
+            </div>
+            <div class="setting-option">
+              <label data-i18n="Statistics position">Statistics position</label>
+              <span class="mdl-list__item-text-body" data-i18n="- Corner of the screen where the performance statistics overlay appears.">
+                - Corner of the screen where the performance statistics overlay appears.
+              </span>
+              <div id="statsPositionMenu">
+                <button type="button" id="selectStatsPosition" class="mdl-button mdl-js-button mdl-js-ripple-effect" data-value="top-left" data-i18n="Top left">Top left</button>
+              </div>
+              <ul class="statsPositionMenu mdl-menu mdl-menu--bottom-right mdl-js-menu mdl-js-ripple-effect" for="selectStatsPosition">
+                <li class="mdl-menu__item" data-value="top-left" data-i18n="Top left">Top left</li>
+                <li class="mdl-menu__item" data-value="top-right" data-i18n="Top right">Top right</li>
+                <li class="mdl-menu__item" data-value="bottom-left" data-i18n="Bottom left">Bottom left</li>
+                <li class="mdl-menu__item" data-value="bottom-right" data-i18n="Bottom right">Bottom right</li>
+              </ul>
             </div>
             <div class="setting-option">
               <label data-i18n="Speculative RFI recovery (experimental)">Speculative RFI recovery (experimental)</label>
@@ -757,6 +882,7 @@
         </div>
         <div id="apps-hints" class="ui-hints">
           <span class="ui-hint"><span class="ui-glyph" aria-hidden="true">A</span><span data-i18n="Select">Select</span></span>
+          <span class="ui-hint"><span class="ui-glyph" aria-hidden="true">Y</span><span data-i18n="Favorite">Favorite</span></span>
           <span class="ui-hint"><span class="ui-glyph" aria-hidden="true">B</span><span data-i18n="Hosts">Hosts</span></span>
         </div>
       </section>
@@ -768,6 +894,7 @@
       </div>
       <div id="loadingSpinner" class="mdl-progress mdl-js-progress mdl-progress__indeterminate">
         <h4 id="loadingSpinnerMessage"></h4>
+        <div id="loadingSpinnerHint" class="ui-loading-hint" data-i18n="Press RETURN, RED, or controller B to cancel">Press RETURN, RED, or controller B to cancel</div>
       </div>
     </main>
     <div id="connection-warnings"></div>
@@ -776,6 +903,7 @@
   <script defer src="static/js/jquery-2.2.0.min.js"></script>
   <script defer src="static/js/material.min.js"></script>
   <script type="text/javascript" src="$WEBAPIS/webapis/webapis.js"></script>
+  <script type="text/javascript" src="platform/stats_overlay.js"></script>
   <script type="text/javascript" src="platform/messages.js"></script>
   <script type="text/javascript" src="platform/i18n.js"></script>
   <script type="text/javascript" src="platform/common.js"></script>
@@ -788,6 +916,9 @@
   <script type="text/javascript" src="platform/rumble.js"></script>
   <script type="text/javascript" src="platform/operation_guard.js"></script>
   <script type="text/javascript" src="platform/audio.js"></script>
+  <script type="text/javascript" src="platform/button_mapping.js"></script>
+  <script type="text/javascript" src="platform/input_test.js"></script>
+  <script type="text/javascript" src="platform/library_order.js"></script>
   <script type="text/javascript" src="platform/index.js"></script>
   <script type="text/javascript" src="platform/navigation.js"></script>
   <script type="text/javascript" src="platform/remote_controller.js"></script>
@@ -801,7 +932,7 @@
       <div id="ipAddressInputField" class="mdl-dialog__content">
         <div class="mdl-textfield mdl-js-textfield mdl-textfield--floating-label">
           <label class="mdl-textfield__label" for="ipAddressTextInput" data-i18n="IP address or hostname of host PC">IP address or hostname of host PC</label>
-          <input type="text" id="ipAddressTextInput" class="mdl-textfield__input" maxlength="253" placeholder="Enter IP, Hostname or [IP]:Port..." data-i18n-placeholder="Enter IP, Hostname or [IP]:Port...">
+          <input type="text" id="ipAddressTextInput" class="mdl-textfield__input" maxlength="253" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Enter IP, Hostname or [IP]:Port..." data-i18n-placeholder="Enter IP, Hostname or [IP]:Port...">
         </div>
       </div>
       <div id="ipAddressSelectFields" class="mdl-dialog__content">
@@ -1087,7 +1218,7 @@
         <span data-i18n="Menu">Menu</span>
       </div>
       <div id="stream-menu-sub" class="ui-streammenu__sub"></div>
-      <div class="ui-streammenu__list">
+      <div id="streamMenuMainList" class="ui-streammenu__list">
         <button type="button" id="streamMenuResume" class="ui-streammenu__item ui-fx">
           <svg class="ui-streammenu__icon" width="34" height="34" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg>
           <span class="ui-streammenu__label" data-i18n="Back to game">Back to game</span>
@@ -1116,8 +1247,24 @@
           <span id="stream-menu-mouse-text" class="ui-streammenu__state"></span>
           <span id="stream-menu-mouse-toggle" class="ui-streammenu__toggle"></span>
         </button>
+        <button type="button" id="streamMenuRefresh" class="ui-streammenu__item ui-fx">
+          <svg class="ui-streammenu__icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <span class="ui-streammenu__label" data-i18n="Refresh picture">Refresh picture</span>
+        </button>
+        <button type="button" id="streamMenuText" class="ui-streammenu__item ui-fx">
+          <svg class="ui-streammenu__icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 10h2M10 10h2M14 10h2M18 10h0M7 14h10"/></svg>
+          <span class="ui-streammenu__label" data-i18n="Type text…">Type text…</span>
+        </button>
+        <button type="button" id="streamMenuShortcuts" class="ui-streammenu__item ui-fx">
+          <svg class="ui-streammenu__icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/><path d="M11 7h4a2 2 0 0 1 2 2v4"/></svg>
+          <span class="ui-streammenu__label" data-i18n="Shortcuts…">Shortcuts…</span>
+        </button>
+        <button type="button" id="streamMenuFKeys" class="ui-streammenu__item ui-fx">
+          <svg class="ui-streammenu__icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M7 15V9h4M7 12h3M15 9l2 6M15 9h2"/></svg>
+          <span class="ui-streammenu__label" data-i18n="Function keys…">Function keys…</span>
+        </button>
       </div>
-      <div class="ui-streammenu__list ui-streammenu__list--end">
+      <div id="streamMenuEndList" class="ui-streammenu__list ui-streammenu__list--end">
         <button type="button" id="streamMenuDisconnect" class="ui-streammenu__item ui-fx">
           <svg class="ui-streammenu__icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 8l-4 4 4 4M6 12h10"/></svg>
           <span class="ui-streammenu__label"><span class="ui-streammenu__title" data-i18n="Disconnect">Disconnect</span><span class="ui-streammenu__note" data-i18n="The game stays on the computer">The game stays on the computer</span></span>
@@ -1127,7 +1274,90 @@
           <span class="ui-streammenu__label"><span class="ui-streammenu__title" data-i18n="Quit the game and disconnect">Quit the game and disconnect</span><span class="ui-streammenu__note" data-i18n="Unsaved progress may be lost">Unsaved progress may be lost</span></span>
         </button>
       </div>
+      <div id="streamMenuTextPanel" class="ui-streammenu__subpanel" hidden>
+        <div class="ui-streammenu__subhead" data-i18n="Type text">Type text</div>
+        <div class="ui-streammenu__note" data-i18n="Enter or Done sends the text to the PC. RETURN or Esc goes back.">Enter or Done sends the text to the PC. RETURN or Esc goes back.</div>
+        <input type="text" id="streamTextInput" class="ui-streammenu__input" readonly autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="1024" placeholder="Type text..." data-i18n-placeholder="Type text...">
+        <div id="streamTextStatus" class="ui-streammenu__status"></div>
+        <div class="ui-streammenu__actions">
+          <button type="button" id="streamTextSend" class="ui-streammenu__item ui-fx"><span class="ui-streammenu__label" data-i18n="Send">Send</span></button>
+          <button type="button" id="streamTextCancel" class="ui-streammenu__item ui-fx"><span class="ui-streammenu__label" data-i18n="Cancel">Cancel</span></button>
+        </div>
+      </div>
+      <div id="streamMenuShortcutsPanel" class="ui-streammenu__subpanel" hidden>
+        <div class="ui-streammenu__subhead" data-i18n="Shortcuts">Shortcuts</div>
+        <div class="ui-streammenu__list">
+          <button type="button" id="streamMenuKeyAltEnter" class="ui-streammenu__item ui-fx"><span class="ui-streammenu__label">Alt + Enter</span><span class="ui-streammenu__note" data-i18n="Fullscreen / window">Fullscreen / window</span></button>
+          <button type="button" id="streamMenuKeyEsc" class="ui-streammenu__item ui-fx"><span class="ui-streammenu__label">Esc</span></button>
+          <button type="button" id="streamMenuKeyAltF4" class="ui-streammenu__item ui-fx"><span class="ui-streammenu__label">Alt + F4</span><span class="ui-streammenu__note" data-i18n="Close active window">Close active window</span></button>
+          <button type="button" id="streamMenuKeyWin" class="ui-streammenu__item ui-fx"><span class="ui-streammenu__label">Win</span></button>
+          <button type="button" id="streamMenuKeyAltTab" class="ui-streammenu__item ui-fx"><span class="ui-streammenu__label">Alt + Tab</span><span class="ui-streammenu__note" data-i18n="Switch window">Switch window</span></button>
+          <button type="button" id="streamMenuShortcutsBack" class="ui-streammenu__item ui-fx"><span class="ui-streammenu__label" data-i18n="Back">Back</span></button>
+        </div>
+      </div>
+      <div id="streamMenuFKeysPanel" class="ui-streammenu__subpanel" hidden>
+        <div class="ui-streammenu__subhead" data-i18n="Function keys">Function keys</div>
+        <div id="streamMenuFKeysGrid" class="ui-streammenu__keygrid">
+          <button type="button" id="streamMenuKeyF1" class="ui-streammenu__keybtn ui-fx">F1</button>
+          <button type="button" id="streamMenuKeyF2" class="ui-streammenu__keybtn ui-fx">F2</button>
+          <button type="button" id="streamMenuKeyF3" class="ui-streammenu__keybtn ui-fx">F3</button>
+          <button type="button" id="streamMenuKeyF4" class="ui-streammenu__keybtn ui-fx">F4</button>
+          <button type="button" id="streamMenuKeyF5" class="ui-streammenu__keybtn ui-fx">F5</button>
+          <button type="button" id="streamMenuKeyF6" class="ui-streammenu__keybtn ui-fx">F6</button>
+          <button type="button" id="streamMenuKeyF7" class="ui-streammenu__keybtn ui-fx">F7</button>
+          <button type="button" id="streamMenuKeyF8" class="ui-streammenu__keybtn ui-fx">F8</button>
+          <button type="button" id="streamMenuKeyF9" class="ui-streammenu__keybtn ui-fx">F9</button>
+          <button type="button" id="streamMenuKeyF10" class="ui-streammenu__keybtn ui-fx">F10</button>
+          <button type="button" id="streamMenuKeyF11" class="ui-streammenu__keybtn ui-fx">F11</button>
+          <button type="button" id="streamMenuKeyF12" class="ui-streammenu__keybtn ui-fx">F12</button>
+        </div>
+        <div class="ui-streammenu__actions">
+          <button type="button" id="streamMenuFKeysBack" class="ui-streammenu__item ui-fx"><span class="ui-streammenu__label" data-i18n="Back">Back</span></button>
+        </div>
+      </div>
     </aside>
+  </div>
+  <div id="buttonMappingOverlay" class="ui-modal-overlay" role="dialog" aria-modal="true" aria-label="Button mapping" style="display:none;">
+    <div id="buttonMappingPanel" class="ui-modal-panel" role="menu">
+      <div class="ui-modal-header">
+        <h3 class="ui-modal-title" data-i18n="Button mapping">Button mapping</h3>
+        <div class="ui-modal-subtitle" data-i18n="LEFT and RIGHT change a button. Changes apply on the next stream.">LEFT and RIGHT change a button. Changes apply on the next stream.</div>
+      </div>
+      <div id="buttonMappingList" class="ui-modal-list"></div>
+    </div>
+    <div id="buttonCalibrationPanel" class="ui-modal-panel" role="menu" style="display:none;">
+      <div class="ui-modal-header">
+        <h3 id="buttonCalibrationTitle" class="ui-modal-title"></h3>
+        <div id="buttonCalibrationText" class="ui-modal-subtitle"></div>
+      </div>
+      <pre id="buttonCalibrationValues" class="ui-modal-values"></pre>
+      <button type="button" id="buttonCalibrationContinue" class="ui-modal-row ui-fx" role="menuitem">
+        <span id="buttonCalibrationContinueLabel" class="ui-modal-row__label"></span>
+      </button>
+      <button type="button" id="buttonCalibrationCancel" class="ui-modal-row ui-fx" role="menuitem">
+        <span class="ui-modal-row__label" data-i18n="Cancel">Cancel</span>
+      </button>
+    </div>
+  </div>
+  <div id="inputTestOverlay" class="ui-modal-overlay" role="dialog" aria-modal="true" aria-label="Input test" style="display:none;">
+    <div id="inputTestPanel" class="ui-modal-panel ui-modal-panel--wide">
+      <div class="ui-modal-header">
+        <h3 class="ui-modal-title" data-i18n="Input test">Input test</h3>
+        <div class="ui-modal-subtitle" data-i18n="Press RETURN/ESC or hold controller B for 2 seconds to close.">Press RETURN/ESC or hold controller B for 2 seconds to close.</div>
+      </div>
+      <div class="input-test-grid">
+        <div class="input-test-card">
+          <div class="input-test-section-title" data-i18n="Remote / keyboard">Remote / keyboard</div>
+          <div id="inputTestKey" class="input-test-key"></div>
+          <div id="inputTestKeyInfo" class="input-test-info"></div>
+          <pre id="inputTestHistory" class="input-test-history"></pre>
+        </div>
+        <div class="input-test-card">
+          <div class="input-test-section-title" data-i18n="Controllers">Controllers</div>
+          <div id="inputTestPads" class="input-test-pads"></div>
+        </div>
+      </div>
+    </div>
   </div>
   <video id="wasm_module" autoplay tabindex="-1"></video>
 </body>

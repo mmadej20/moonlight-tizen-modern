@@ -10,10 +10,13 @@
   // The host asks for a new rumble strength up to 56 times per second during a drive. Starting an effect is a call
   // into the platform and, for a Bluetooth controller, into its radio. The throttle keeps the latest value of every
   // controller and applies it at most once per interval. A start from silence and a stop are never delayed, because
-  // the effect lasts 5 s and a lost stop would leave the controller buzzing.
+  // the effect lasts 5 s and a lost stop would leave the controller buzzing. Active rumble is refreshed every 4 s
+  // so sustained vibrations do not stop at Samsung's 5 s hardware cutoff.
 
   var DEFAULT_INTERVAL_MS = 50;
   var DEFAULT_EPSILON = 0.02;
+  var DEFAULT_REFRESH_MS = 4000;
+  var DEFAULT_LOG_INTERVAL_MS = 60000;
 
   function create(options) {
     var now = options.now;
@@ -22,12 +25,17 @@
     var play = options.play;
     var interval = options.minIntervalMs === undefined ? DEFAULT_INTERVAL_MS : options.minIntervalMs;
     var epsilon = options.epsilon === undefined ? DEFAULT_EPSILON : options.epsilon;
+    var refreshInterval = options.refreshIntervalMs === undefined ? DEFAULT_REFRESH_MS : options.refreshIntervalMs;
+    var logInterval = options.logIntervalMs === undefined ? DEFAULT_LOG_INTERVAL_MS : options.logIntervalMs;
     var pads = {};
     var counters = {received: 0, played: 0, coalesced: 0, errors: 0};
+    var refreshed = 0;
+    var lastLogAt = now();
+    var lastLoggedReceived = 0;
 
     function pad(index) {
       if (!pads[index]) {
-        pads[index] = {weak: 0, strong: 0, playedAt: 0, pending: null, timer: null};
+        pads[index] = {weak: 0, strong: 0, playedAt: 0, pending: null, timer: null, refreshTimer: null};
       }
       return pads[index];
     }
@@ -40,20 +48,49 @@
       return Math.abs(state.weak - weak) >= epsilon || Math.abs(state.strong - strong) >= epsilon;
     }
 
+    function clearRefresh(state) {
+      if (state.refreshTimer !== null) {
+        cancel(state.refreshTimer);
+        state.refreshTimer = null;
+      }
+    }
+
+    function scheduleRefresh(index, state) {
+      clearRefresh(state);
+      if (refreshInterval <= 0 || isSilent(state.weak, state.strong)) {
+        return;
+      }
+      state.refreshTimer = schedule(function() {
+        state.refreshTimer = null;
+        if (!isSilent(state.weak, state.strong)) {
+          refreshed += 1;
+          apply(index, state, state.weak, state.strong);
+        }
+      }, refreshInterval);
+    }
+
     function apply(index, state, weak, strong) {
       state.weak = weak;
       state.strong = strong;
       state.playedAt = now();
       counters.played += 1;
+      var failed = false;
       try {
         var result = play(index, weak, strong);
         if (result && typeof result.then === 'function') {
           result.then(null, function() {
             counters.errors += 1;
+            clearRefresh(state);
           });
         }
       } catch (error) {
         counters.errors += 1;
+        failed = true;
+      }
+      if (failed) {
+        clearRefresh(state);
+      } else {
+        scheduleRefresh(index, state);
       }
     }
 
@@ -81,6 +118,7 @@
 
       if (isSilent(weak, strong)) {
         clearPending(state);
+        clearRefresh(state);
         if (isSilent(state.weak, state.strong)) {
           counters.coalesced += 1;
           return;
@@ -119,11 +157,12 @@
       }
     }
 
-    // The stream is over: silence every controller that still vibrates and drop the values that were waiting
+    // The stream is over: silence every controller that still vibrates and drop pending/refresh timers
     function stopAll() {
       Object.keys(pads).forEach(function(key) {
         var state = pads[key];
         clearPending(state);
+        clearRefresh(state);
         if (!isSilent(state.weak, state.strong)) {
           apply(Number(key), state, 0, 0);
         }
@@ -140,15 +179,40 @@
     }
 
     function describe() {
-      return 'Rumble: received=' + counters.received + ' played=' + counters.played +
+      var text = 'Rumble: received=' + counters.received + ' played=' + counters.played +
         ' coalesced=' + counters.coalesced + ' errors=' + counters.errors;
+      if (refreshed > 0) {
+        text += ' refreshed=' + refreshed;
+      }
+      return text;
+    }
+
+    // Returns a periodic summary line at most every logIntervalMs when new rumble events arrived.
+    function takeLogSummary() {
+      var currentTime = now();
+      if (logInterval <= 0 || currentTime - lastLogAt < logInterval) {
+        return null;
+      }
+      lastLogAt = currentTime;
+      if (counters.received === lastLoggedReceived) {
+        return null;
+      }
+      lastLoggedReceived = counters.received;
+      return describe();
+    }
+
+    function resetLogWindow() {
+      lastLogAt = now();
+      lastLoggedReceived = counters.received;
     }
 
     return {
       update: update,
       stopAll: stopAll,
       stats: stats,
-      describe: describe
+      describe: describe,
+      takeLogSummary: takeLogSummary,
+      resetLogWindow: resetLogWindow
     };
   }
 

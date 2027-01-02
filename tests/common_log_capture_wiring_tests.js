@@ -23,7 +23,7 @@ assert.match(
 
 assert.match(
   platformHeader,
-  /ListenerCallbacks\.logMessage\("%s",\s*message\);/,
+  /ListenerCallbacks\.logMessage\("%s",\s*(?:limelogLine_|message)\);/,
   'preformatted Limelog text must be forwarded as data, not as a second format string'
 );
 

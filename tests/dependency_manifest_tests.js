@@ -30,9 +30,12 @@ const expectedJavaScriptSuites = [
   'tests/hosts_selection_tests.js',
   'tests/http_bridge_tests.js',
   'tests/http_timing_wiring_tests.js',
+  'tests/input_controller_tests.js',
+  'tests/library_order_tests.js',
   'tests/library_screen_tests.js',
   'tests/log_repeat_wiring_tests.js',
   'tests/media_ownership_wiring_tests.js',
+  'tests/network_qos_retry_tests.js',
   'tests/operation_guard_tests.js',
   'tests/pairing_cancellation_behavior_tests.js',
   'tests/pairing_ownership_wiring_tests.js',
@@ -40,9 +43,11 @@ const expectedJavaScriptSuites = [
   'tests/remote_controller_tests.js',
   'tests/rumble_throttle_tests.js',
   'tests/rumble_wiring_tests.js',
+  'tests/security_hardening_tests.js',
   'tests/settings_screen_tests.js',
   'tests/start_responsiveness_wiring_tests.js',
   'tests/start_timeline_tests.js',
+  'tests/stats_overlay_tests.js',
   'tests/stream_diagnostics_wiring_tests.js',
   'tests/stream_menu_screen_tests.js',
   'tests/stream_menu_tests.js',
@@ -58,6 +63,7 @@ const expectedJavaScriptSuites = [
   'tests/upstream_v118_integration_tests.js',
   'tests/upstream_v120_integration_tests.js',
   'tests/vibepollo_features_tests.js',
+  'tests/video_hdr_thread_pool_tests.js',
   'tests/volume_tests.js',
   'tests/wasm_atomics_guard_tests.js',
 ];
@@ -111,8 +117,8 @@ assert(!dockerfile.includes('/wasm/static/js/jquery-4.0.0.min.js'));
 assert(dockerfile.includes('AS builder'));
 assert(dockerfile.includes('FROM scratch AS artifact'));
 assert(dockerfile.includes('COPY --from=builder /home/moonlight/Moonlight*.wgt /home/moonlight/'));
-assert(config.includes('version="1.20.1"'));
-assert.strictEqual(pkg.version, '1.20.1');
+assert(config.includes('version="1.30.0"'));
+assert.strictEqual(pkg.version, '1.30.0');
 assert.strictEqual(lock.version, pkg.version);
 
 // The application asks GitHub for the latest release of this repository. A release build gets the owner and the name from the workflow,

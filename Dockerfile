@@ -36,11 +36,26 @@ ENV PATH=/home/moonlight/tizen-studio/tools/ide/bin:/home/moonlight/tizen-studio
 
 FROM sdk AS builder
 
-# Prepare the Tizen certificate and security profiles for signing the application package
+# Prepare the Tizen certificate and security profiles for signing the application package.
+# Tizen Studio 6.1's bundled developer CA expires 2027-01-01; fall back to a self-signed PKCS12 keystore
+# via the bundled JDK keytool so builds keep succeeding after 2027-01-01 (Apps2Samsung / Tizen Studio re-sign on install).
 RUN tizen certificate \
 	-a Moonlight \
 	-f Moonlight \
-	-p 123456
+	-p 123456 || ( \
+	echo "WARN: tizen certificate failed; generating self-signed PKCS12 fallback (re-sign on install)." >&2 && \
+	mkdir -p /home/moonlight/tizen-studio-data/keystore/author && \
+	rm -f /home/moonlight/tizen-studio-data/keystore/author/Moonlight.p12 /home/moonlight/tizen-studio-data/keystore/author/Moonlight.pwd && \
+	/home/moonlight/tizen-studio/jdk/bin/keytool -genkeypair \
+		-keystore /home/moonlight/tizen-studio-data/keystore/author/Moonlight.p12 \
+		-storetype PKCS12 \
+		-storepass 123456 \
+		-keypass 123456 \
+		-alias Moonlight \
+		-keyalg RSA \
+		-keysize 2048 \
+		-validity 3650 \
+		-dname "CN=Moonlight, O=Moonlight" )
 RUN tizen security-profiles add \
 	-n Moonlight \
 	-a /home/moonlight/tizen-studio-data/keystore/author/Moonlight.p12 \
@@ -70,18 +85,16 @@ RUN ./emsdk activate latest-fastcomp
 WORKDIR /home/moonlight
 RUN mkdir -p moonlight-tizen
 COPY --chown=moonlight CMakeLists.txt ./moonlight-tizen/
-COPY --chown=moonlight h264bitstream ./moonlight-tizen/h264bitstream/
 COPY --chown=moonlight libgamestream ./moonlight-tizen/libgamestream/
 COPY --chown=moonlight moonlight-common-c ./moonlight-tizen/moonlight-common-c/
 COPY --chown=moonlight opus ./moonlight-tizen/opus/
-COPY --chown=moonlight ports ./moonlight-tizen/ports/ 
 COPY --chown=moonlight wasm/*.c ./moonlight-tizen/wasm/
 COPY --chown=moonlight wasm/*.cpp ./moonlight-tizen/wasm/
 COPY --chown=moonlight wasm/*.hpp ./moonlight-tizen/wasm/
 COPY --chown=moonlight wasm/dispatcher ./moonlight-tizen/wasm/dispatcher/
 
-# Optimization level of the WASM module: -O2 by default, --build-arg OPT_LEVEL=-Os builds for size like before
-ARG OPT_LEVEL=-O2
+# Optimization level of the WASM module: -O3 by default, --build-arg OPT_LEVEL=-O2 or -Os overrides it
+ARG OPT_LEVEL=-O3
 RUN cmake \
 	-DCMAKE_TOOLCHAIN_FILE=/home/moonlight/emscripten-release-bundle/emsdk/fastcomp/emscripten/cmake/Modules/Platform/Emscripten.cmake \
 	-DMOONLIGHT_OPT_LEVEL=${OPT_LEVEL} \

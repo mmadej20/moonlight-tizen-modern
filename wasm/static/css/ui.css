@@ -561,6 +561,29 @@ body {
     opacity: 1;
 }
 
+.ui-tile__fav {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    z-index: 1;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    background: var(--ui-scrim);
+    color: var(--ui-warn);
+    border: 2px solid var(--ui-moon);
+    font-size: 24px;
+    line-height: 1;
+    pointer-events: none;
+}
+
+.ui-tile.is-favorite .ui-tile__fav {
+    display: inline-flex;
+}
+
 .ui-tile:hover .ui-tile__art, .ui-tile:focus .ui-tile__art, .ui-tile.hovered .ui-tile__art {
     border-color: var(--ui-moon);
 }
@@ -834,7 +857,8 @@ body {
 
 /* A button that does something */
 .setting-option #removeAllHostsBtn, .setting-option #navigationGuideBtn,
-.setting-option #checkUpdatesBtn, .setting-option #restartAppBtn {
+.setting-option #checkUpdatesBtn, .setting-option #restartAppBtn,
+.setting-option #buttonMappingBtn, .setting-option #inputTestBtn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -904,6 +928,11 @@ body {
 
 .setting-option #removeAllHostsBtn.hovered, .setting-option #removeAllHostsBtn:hover, .setting-option #removeAllHostsBtn:focus {
     border-color: var(--ui-bad);
+}
+
+.setting-option #buttonMappingBtn.hovered, .setting-option #buttonMappingBtn:hover, .setting-option #buttonMappingBtn:focus,
+.setting-option #inputTestBtn.hovered, .setting-option #inputTestBtn:hover, .setting-option #inputTestBtn:focus {
+    border-color: var(--ui-moon);
 }
 
 /* A switch: a track and a thumb, the thumb moves with a transform. The sentence that was beside it is the hint of the row
@@ -1793,6 +1822,21 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     z-index: 1;
 }
 
+#wasm_module:focus {
+    outline: none;
+}
+
+.ui-loading-hint {
+    position: absolute;
+    top: 196px;
+    left: 50%;
+    width: 100vw;
+    transform: translateX(-50%);
+    text-align: center;
+    font: 500 22px/1.3 var(--ui-font);
+    color: var(--ui-mute);
+}
+
 /* The moon above the bar: the spinner is a positioned box, so the moon is placed by it */
 #wasmSpinnerLogo {
     position: absolute;
@@ -1836,26 +1880,75 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 
 #connection-warnings, #performance-stats {
     position: absolute;
-    top: 10px;
+    top: 24px;
     z-index: 3;
-    padding: 8px;
-    border-radius: 8px;
-    background: transparent;
+    padding: 14px 20px;
+    border-radius: 14px;
+    background: rgba(14, 20, 30, 0.82);
     color: var(--ui-text);
-    line-height: 1.2;
+    line-height: 1.3;
     white-space: pre-wrap;
+    font-variant-numeric: tabular-nums;
 }
 
 #connection-warnings {
-    right: 10px;
-    font-size: 1.85rem;
-    font-weight: 600;
+    right: 28px;
+    font-size: 26px;
+    font-weight: 700;
+    box-shadow: 0 0 0 1px var(--ui-line), inset 4px 0 0 var(--ui-warn);
 }
 
 #performance-stats {
-    left: 10px;
-    font-size: 1.65rem;
-    font-weight: 500;
+    left: 28px;
+    max-width: 860px;
+    padding: 10px 16px;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.25;
+    box-shadow: 0 0 0 1px var(--ui-line);
+}
+
+#connection-warnings:empty, #performance-stats:empty {
+    display: none !important;
+}
+
+#performance-stats.is-compact {
+    max-width: none;
+    padding: 9px 20px;
+    border-radius: 24px;
+    font-size: 20px;
+    line-height: 1.2;
+    white-space: nowrap;
+}
+
+#performance-stats .stats-graph {
+    display: block;
+    width: 480px;
+    height: 72px;
+    margin: 2px 0 8px;
+}
+
+#performance-stats .stats-text {
+    display: block;
+}
+
+#performance-stats .stats-row {
+    display: block;
+}
+
+#performance-stats.stats-top-right, #performance-stats.stats-bottom-right {
+    right: 28px;
+    left: auto;
+}
+
+#performance-stats.stats-bottom-left, #performance-stats.stats-bottom-right {
+    top: auto;
+    bottom: 24px;
+}
+
+#connection-warnings.is-left {
+    right: auto;
+    left: 28px;
 }
 
 /* The switch of the dialog that wakes a PC has no highlight of its own besides this */
@@ -2004,7 +2097,7 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     display: flex;
     flex-direction: column;
     width: 680px;
-    padding: 64px 48px 56px;
+    padding: 28px 24px 24px;
     box-sizing: border-box;
     border-left: 2px solid var(--ui-line);
     background: var(--ui-panel);
@@ -2020,46 +2113,63 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
     display: flex;
     align-items: center;
     gap: 14px;
-    font: 700 48px/1 var(--ui-font-display);
+    padding: 0 18px;
+    font: 700 38px/1 var(--ui-font-display);
     letter-spacing: -0.01em;
+    flex: none;
 }
 
 .ui-streammenu__sub {
-    margin: 12px 0 0 50px;
-    font: 500 24px/1.2 var(--ui-font);
+    margin: 6px 0 0 68px;
+    padding-right: 18px;
+    font: 500 21px/1.2 var(--ui-font);
     color: var(--ui-mute);
+    flex: none;
 }
 
 .ui-streammenu__list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    margin-top: 36px;
+    gap: 4px;
+    margin-top: 12px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 12px 18px;
 }
 
 .ui-streammenu__list--end {
-    margin-top: auto;
-    padding-top: 24px;
+    flex: none;
+    margin-top: 8px;
+    padding: 12px 18px 8px;
     border-top: 2px solid var(--ui-line);
+    overflow-y: visible;
+}
+
+.ui-streammenu__list[hidden] {
+    display: none;
 }
 
 .ui-streammenu__item {
-    --ui-r: 22px;
+    --ui-r: 20px;
     display: flex;
     align-items: center;
-    gap: 20px;
+    gap: 18px;
     width: 100%;
-    min-height: 84px;
+    min-height: 54px;
     margin: 0;
-    padding: 12px 24px;
+    padding: 6px 18px;
     box-sizing: border-box;
     border-radius: var(--ui-r);
     border: 2px solid transparent;
     background: transparent;
     color: var(--ui-text);
-    font: 600 28px/1.15 var(--ui-font);
+    font: 600 24px/1.15 var(--ui-font);
     text-align: left;
     cursor: pointer;
+    flex: none;
+    scroll-margin: 12px 0;
 }
 
 .ui-streammenu__item:hover, .ui-streammenu__item:focus, .ui-streammenu__item.hovered {
@@ -2094,8 +2204,8 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 }
 
 .ui-streammenu__note {
-    margin-top: 4px;
-    font: 500 22px/1.2 var(--ui-font);
+    margin-top: 2px;
+    font: 500 19px/1.15 var(--ui-font);
     color: var(--ui-mute);
 }
 
@@ -2157,4 +2267,320 @@ dialog[id^="hostMenuDialog-"] .mdl-dialog__content button.mdl-button.mdl-button-
 .ui-streammenu__toggle.is-on::after {
     transform: translateX(36px);
     background: var(--ui-ink);
+}
+
+.ui-streammenu__subpanel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 14px;
+    padding: 12px 18px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.ui-streammenu__subpanel > .ui-streammenu__list {
+    margin: 0 -18px;
+    padding: 12px 18px;
+}
+
+.ui-streammenu__subpanel[hidden] {
+    display: none;
+}
+
+.ui-streammenu__subhead {
+    font: 700 30px/1.15 var(--ui-font-display);
+    color: var(--ui-text);
+}
+
+.ui-streammenu__input {
+    width: 100%;
+    min-height: 64px;
+    padding: 12px 18px;
+    box-sizing: border-box;
+    border-radius: 16px;
+    border: 2px solid var(--ui-line);
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    font: 500 24px/1.2 var(--ui-font);
+}
+
+.ui-streammenu__input:focus, .ui-streammenu__input.hovered {
+    border-color: var(--ui-moon);
+    background: var(--ui-surface-raised);
+    outline: none;
+}
+
+.ui-streammenu__status {
+    min-height: 28px;
+    font: 500 22px/1.3 var(--ui-font);
+    color: var(--ui-bad);
+}
+
+.ui-streammenu__status:empty {
+    display: none;
+}
+
+.ui-streammenu__actions {
+    display: flex;
+    gap: 12px;
+    margin-top: 8px;
+}
+
+.ui-streammenu__actions .ui-streammenu__item {
+    flex: 1;
+    justify-content: center;
+    text-align: center;
+    border-color: var(--ui-line);
+    background: var(--ui-surface);
+}
+
+.ui-streammenu__actions .ui-streammenu__item:hover,
+.ui-streammenu__actions .ui-streammenu__item:focus,
+.ui-streammenu__actions .ui-streammenu__item.hovered {
+    border-color: var(--ui-moon);
+    background: var(--ui-surface-raised);
+}
+
+.ui-streammenu__keygrid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+}
+
+.ui-streammenu__keybtn {
+    --ui-r: 16px;
+    min-height: 64px;
+    padding: 10px 8px;
+    border-radius: var(--ui-r);
+    border: 2px solid var(--ui-line);
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    font: 700 24px/1 var(--ui-font);
+    cursor: pointer;
+    scroll-margin: 12px 0;
+}
+
+.ui-streammenu__keybtn:hover,
+.ui-streammenu__keybtn:focus,
+.ui-streammenu__keybtn.hovered {
+    border-color: var(--ui-moon);
+    background: var(--ui-surface-raised);
+    outline: none;
+}
+
+/* Stage 5: Button mapping, stick calibration, and input test overlays */
+.ui-modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 950;
+    background: var(--ui-scrim);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 48px;
+    box-sizing: border-box;
+}
+
+.ui-modal-panel {
+    width: 860px;
+    max-width: 92vw;
+    max-height: 86vh;
+    background: var(--ui-panel);
+    border: 2px solid var(--ui-line);
+    border-radius: 28px;
+    padding: 36px 40px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    color: var(--ui-text);
+    font-family: var(--ui-font);
+}
+
+.ui-modal-panel--wide {
+    width: 1440px;
+}
+
+.ui-modal-header {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ui-modal-title {
+    margin: 0;
+    font: 700 40px/1.1 var(--ui-font-display);
+    color: var(--ui-text);
+}
+
+.ui-modal-subtitle {
+    font: 500 22px/1.35 var(--ui-font);
+    color: var(--ui-mute);
+}
+
+.ui-modal-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    min-height: 0;
+    padding: 14px 20px;
+    margin: -14px -20px;
+}
+
+.ui-modal-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    width: 100%;
+    padding: 16px 22px;
+    border-radius: 18px;
+    border: 2px solid var(--ui-line);
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    font: 600 24px/1.2 var(--ui-font);
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+    --ui-r: 18px;
+    scroll-margin: 14px 0;
+}
+
+.ui-modal-row.hovered, .ui-modal-row:focus {
+    border-color: var(--ui-moon);
+    background: var(--ui-surface-raised);
+}
+
+.ui-modal-row__value {
+    color: var(--ui-moon);
+    font-weight: 700;
+}
+
+.ui-modal-values {
+    margin: 0;
+    padding: 18px 20px;
+    border-radius: 16px;
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    font: 500 20px/1.5 monospace;
+    white-space: pre-wrap;
+}
+
+.input-test-grid {
+    display: grid;
+    grid-template-columns: 1fr 1.35fr;
+    gap: 28px;
+    min-height: 0;
+}
+
+.input-test-card {
+    background: var(--ui-surface);
+    border: 2px solid var(--ui-line);
+    border-radius: 22px;
+    padding: 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+}
+
+.input-test-section-title {
+    font: 700 24px/1.2 var(--ui-font-display);
+    color: var(--ui-mute);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+.input-test-key {
+    font: 700 44px/1.1 var(--ui-font-display);
+    color: var(--ui-moon);
+    min-height: 48px;
+}
+
+.input-test-info {
+    font: 500 22px/1.3 var(--ui-font);
+    color: var(--ui-text);
+    min-height: 30px;
+}
+
+.input-test-history {
+    margin: 0;
+    font: 500 20px/1.5 monospace;
+    color: var(--ui-mute);
+    white-space: pre-wrap;
+    overflow: hidden;
+}
+
+.input-test-pads {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    font: 500 22px/1.3 var(--ui-font);
+    color: var(--ui-mute);
+}
+
+.input-test-pad {
+    flex: 1 1 320px;
+    background: var(--ui-surface-raised);
+    border-radius: 18px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.input-test-pad-title {
+    font: 600 18px/1.2 var(--ui-font);
+    color: var(--ui-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.input-test-pad-pressed {
+    font: 600 18px/1.2 var(--ui-font);
+    color: var(--ui-moon);
+    min-height: 22px;
+}
+
+.pad-svg {
+    width: 100%;
+    height: auto;
+    fill: none;
+    stroke: var(--ui-mute);
+    stroke-width: 2.4;
+}
+
+.pad-svg .pad-body {
+    stroke: var(--ui-line);
+    fill: var(--ui-panel);
+}
+
+.pad-svg .pad-fill {
+    fill: var(--ui-moon);
+    stroke: none;
+}
+
+.pad-svg .pad-dot {
+    fill: var(--ui-text);
+    stroke: none;
+}
+
+.pad-svg .pad-label {
+    fill: var(--ui-mute);
+    stroke: none;
+    text-anchor: middle;
+    dominant-baseline: central;
+    font-family: var(--ui-font);
+    font-weight: 700;
+}
+
+.pad-svg .is-pressed {
+    fill: var(--ui-moon);
+    stroke: var(--ui-moon);
 }

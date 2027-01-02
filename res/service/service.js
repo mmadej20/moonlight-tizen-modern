@@ -31,9 +31,18 @@ try {
   console.error('%c[service.js]', 'color: gray;', '[SmartHub Service] http module is not available: ' + e.message);
 }
 
+// The only routes the box art server answers: a plain preview file name (e.g. '/preview-<owner>-<appId>.jpg').
+// The server listens on every network interface of the TV, so any other route (a '..' segment, a further slash,
+// a percent-encoded character, an absolute path or another extension) gets a 404 without touching the file system,
+// and a file path is only ever built from the file name this pattern captures.
+var PREVIEW_ROUTE_PATTERN = /^\/(preview-(?!.*\.\.)[A-Za-z0-9._-]+\.jpg)$/;
 var tvIp = '127.0.0.1';
 var localServer = null;
 var routeMap = {};
+var LOG_ROUTE_MAX_LENGTH = 80;
+var REJECTED_LOG_LINES_PER_MINUTE = 5;
+var SERVED_LOG_LINES_PER_MINUTE = 60;
+var LOG_LIMIT_WINDOW_MS = 60000;
 
 /**
  * Sends a message to the main application and logs it.
@@ -71,6 +80,55 @@ function sendMessage(value, key) {
   }
 }
 
+function shortenRoute(route) {
+  var text = String(route);
+  return text.length > LOG_ROUTE_MAX_LENGTH
+    ? text.substring(0, LOG_ROUTE_MAX_LENGTH) + '... (' + text.length + ' characters)'
+    : text;
+}
+
+function createLimitedLog(maxLines) {
+  var windowStart = 0;
+  var lines = 0;
+  var skipped = 0;
+  return function(value) {
+    var now = Date.now();
+    if (now - windowStart >= LOG_LIMIT_WINDOW_MS || now < windowStart) {
+      windowStart = now;
+      lines = 0;
+    }
+    if (lines >= maxLines) {
+      skipped++;
+      return;
+    }
+    lines++;
+    if (skipped > 0) {
+      var skippedCount = skipped;
+      skipped = 0;
+      logAndSend(value + ' (+' + skippedCount + ' similar lines omitted)');
+    } else {
+      logAndSend(value);
+    }
+  };
+}
+
+var logRejectedRequest = createLimitedLog(REJECTED_LOG_LINES_PER_MINUTE);
+var logServedRequest = createLimitedLog(SERVED_LOG_LINES_PER_MINUTE);
+
+/**
+ * Checks whether a mapped file path has the exact preview file name of its route and contains no traversal segments.
+ *
+ * @param {string} route - Route already validated against PREVIEW_ROUTE_PATTERN
+ * @param {string} filePath - Local path provided by the preview tile
+ * @return {boolean}
+ */
+function isPreviewFileOfRoute(route, filePath) {
+  if (typeof filePath !== 'string' || filePath.indexOf('..') !== -1 || filePath.indexOf('\\') !== -1) {
+    return false;
+  }
+  return filePath.substring(filePath.lastIndexOf('/') + 1) === route.substring(1);
+}
+
 /**
  * Processes incoming app control data to extract and set preview data.
  */
@@ -90,55 +148,54 @@ function startLocalServer() {
 
   localServer = http.createServer(function (req, res) {
     var route = require('url').parse(req.url).pathname; // Strip query string for cache-busting
-    logAndSend('Local HTTP server received request for: ' + route);
-    if (routeMap[route]) {
+    var routeMatch = PREVIEW_ROUTE_PATTERN.exec(route || '');
+    if (!routeMatch) {
+      logRejectedRequest('Rejected request for invalid preview route: ' + shortenRoute(route));
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    var fileName = routeMatch[1];
+    if (Object.prototype.hasOwnProperty.call(routeMap, route)) {
       var imagePath = routeMap[route];
       try {
         var binaryData = fs.readFileSync(imagePath);
-        var contentType = route.toLowerCase().endsWith('.jpg')
-          ? 'image/jpeg'
-          : 'image/png';
         res.writeHead(200, {
-          'Content-Type': contentType,
+          'Content-Type': 'image/jpeg',
           'Content-Length': binaryData.length,
           'Cache-Control': 'no-store, no-cache, must-revalidate'
         });
         res.end(binaryData);
-        logAndSend('Successfully served binary image for ' + route + ' | Size: ' + Math.round(binaryData.length / 1024) + ' KB');
+        logServedRequest('Successfully served binary image for ' + shortenRoute(route) + ' | Size: ' + Math.round(binaryData.length / 1024) + ' KB');
       } catch (err) {
-        logAndSend('Error reading binary image file for ' + route + ': ' + err.message);
+        logRejectedRequest('Error reading binary image file for ' + shortenRoute(route) + ': ' + err.message);
         res.writeHead(404);
         res.end();
       }
     } else {
-      // Fallback for TV reboots when memory routeMap is empty
-      if (route && route.startsWith('/preview-') && route.endsWith('.jpg')) {
-        logAndSend('Attempting fallback disk resolution for: ' + route);
-        var fallbackPaths = [
-          '/opt/usr/home/owner/content/Documents' + route,
-          '/home/owner/content/Documents' + route
-        ];
+      // Fallback for TV reboots when memory routeMap is empty. The path is built from the validated file name only.
+      var fallbackPaths = [
+        '/opt/usr/home/owner/content/Documents/' + fileName,
+        '/home/owner/content/Documents/' + fileName
+      ];
 
-        for (var i = 0; i < fallbackPaths.length; i++) {
-          try {
-            var fallbackData = fs.readFileSync(fallbackPaths[i]);
-            var fallbackContentType = 'image/jpeg';
-            res.writeHead(200, {
-              'Content-Type': fallbackContentType,
-              'Content-Length': fallbackData.length,
-              'Cache-Control': 'no-store, no-cache, must-revalidate'
-            });
-            res.end(fallbackData);
-            logAndSend('Successfully served fallback binary image from ' + fallbackPaths[i]);
-            return; // Exit on success
-          } catch (fallbackErr) {
-            // Ignore error and try the next path
-            logAndSend('Fallback path not found or error reading: ' + fallbackErr.message);
-          }
+      for (var i = 0; i < fallbackPaths.length; i++) {
+        try {
+          var fallbackData = fs.readFileSync(fallbackPaths[i]);
+          res.writeHead(200, {
+            'Content-Type': 'image/jpeg',
+            'Content-Length': fallbackData.length,
+            'Cache-Control': 'no-store, no-cache, must-revalidate'
+          });
+          res.end(fallbackData);
+          logServedRequest('Successfully served fallback binary image from ' + shortenRoute(fallbackPaths[i]));
+          return; // Exit on success
+        } catch (fallbackErr) {
+          // Ignore error and try the next path
         }
       }
 
-      logAndSend('Route not found in routeMap or fallbacks for: ' + route);
+      logRejectedRequest('Route not found in routeMap or fallbacks for: ' + shortenRoute(route));
       res.writeHead(404);
       res.end();
     }
@@ -238,8 +295,14 @@ function handleDataInRequest() {
                 if (tile.image_url && tile.txtPath) {
                   var parsedUrl = require('url').parse(tile.image_url);
                   var route = parsedUrl.pathname;
-                  routeMap[route] = tile.txtPath;
-                  logAndSend('Mapped route ' + route + ' to ' + tile.txtPath);
+                  if (!PREVIEW_ROUTE_PATTERN.test(route || '')) {
+                    logAndSend('Ignored invalid preview image route: ' + shortenRoute(route));
+                  } else if (!isPreviewFileOfRoute(route, tile.txtPath)) {
+                    logAndSend('Not mapping route ' + shortenRoute(route) + ' to mismatched path ' + shortenRoute(tile.txtPath));
+                  } else {
+                    routeMap[route] = tile.txtPath;
+                    logAndSend('Mapped route ' + shortenRoute(route) + ' to ' + shortenRoute(tile.txtPath));
+                  }
 
                   // Rewrite image_url host to the current TV IP (handles both 127.0.0.1 and DHCP IP changes)
                   if (tvIp) {

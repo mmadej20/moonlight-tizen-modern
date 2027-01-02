@@ -117,30 +117,6 @@ static void mul(gf *dst1, gf *src1, gf c, int sz) {
         memset(dst1, 0, c);
 }
 
-/* y = a.dot(b) */
-static gf* multiply1(gf *a, int ar, int ac, gf *b, int br, int bc) {
-    gf *new_m, tg;
-    int r, c, i, ptr = 0;
-
-    assert(ac == br);
-    new_m = (gf*) calloc(1, ar*bc);
-    if (NULL != new_m) {
-
-        /* this multiply is slow */
-        for (r = 0; r < ar; r++) {
-            for (c = 0; c < bc; c++) {
-                tg = 0;
-                for (i = 0; i < ac; i++)
-                    tg ^= gf_mul(a[r*ac+i], b[i*bc+c]);
-
-                new_m[ptr++] = tg;
-            }
-        }
-    }
-
-    return new_m;
-}
-
 static void init_mul_table(void) {
     int i, j;
     for (i=0; i< GF_SIZE+1; i++)
@@ -343,23 +319,6 @@ static int invert_mat(gf *src, int k) {
     return error ;
 }
 
-/*
- * Not check for input params
- * */
-static gf* sub_matrix(gf* matrix, int rmin, int cmin, int rmax, int cmax,  int nrows, int ncols) {
-    int i, j, ptr = 0;
-    gf* new_m = (gf*) malloc((rmax-rmin) * (cmax-cmin));
-    if (NULL != new_m) {
-        for (i = rmin; i < rmax; i++) {
-            for (j = cmin; j < cmax; j++) {
-                new_m[ptr++] = matrix[i*ncols + j];
-            }
-        }
-    }
-
-    return new_m;
-}
-
 /* copy from golang rs version */
 static inline int code_some_shards(gf* matrixRows, gf** inputs, gf** outputs, int dataShards, int outputCount, int byteCount) {
     gf* in;
@@ -383,181 +342,36 @@ void reed_solomon_init(void) {
 }
 
 reed_solomon* reed_solomon_new(int data_shards, int parity_shards) {
-    gf* vm = NULL;
-    gf* top = NULL;
-    int err = 0;
-    reed_solomon* rs = NULL;
+    if (data_shards <= 0 || parity_shards <= 0 || data_shards + parity_shards > DATA_SHARDS_MAX)
+        return NULL;
 
-    do {
-        rs = malloc(sizeof(reed_solomon));
-        if (NULL == rs)
-            return NULL;
+    reed_solomon* rs = calloc(1, sizeof(reed_solomon));
+    if (rs == NULL)
+        return NULL;
+    rs->data_shards = data_shards;
+    rs->parity_shards = parity_shards;
+    rs->shards = data_shards + parity_shards;
 
-        rs->data_shards = data_shards;
-        rs->parity_shards = parity_shards;
-        rs->shards = (data_shards + parity_shards);
-        rs->m = NULL;
-        rs->parity = NULL;
-
-        if (rs->shards > DATA_SHARDS_MAX || data_shards <= 0 || parity_shards <= 0) {
-            err = 1;
-            break;
-        }
-
-        vm = (gf*)malloc(data_shards * rs->shards);
-
-        if (NULL == vm) {
-            err = 2;
-            break;
-        }
-        
-        int ptr = 0;
-        for (int row = 0; row < rs->shards; row++) {
-            for (int col = 0; col < data_shards; col++)
-                vm[ptr++] = row == col ? 1 : 0;
-        }
-
-        top = sub_matrix(vm, 0, 0, data_shards, data_shards, rs->shards, data_shards);
-        if (NULL == top) {
-            err = 3;
-            break;
-        }
-
-        err = invert_mat(top, data_shards);
-        assert(0 == err);
-
-        rs->m = multiply1(vm, rs->shards, data_shards, top, data_shards, data_shards);
-        if (NULL == rs->m) {
-            err = 4;
-            break;
-        }
-
-        for (int j = 0; j < parity_shards; j++) {
-            for (int i = 0; i < data_shards; i++)
-                rs->m[(data_shards + j)*data_shards + i] = inverse[(parity_shards + i) ^ j];
-        }
-
-        rs->parity = sub_matrix(rs->m, data_shards, 0, rs->shards, data_shards, rs->shards, data_shards);
-        if (NULL == rs->parity) {
-            err = 5;
-            break;
-        }
-
-        free(vm);
-        free(top);
-        vm = NULL;
-        top = NULL;
-        return rs;
-
-    } while(0);
-
-    fprintf(stderr, "err=%d\n", err);
-    if (NULL != vm)
-        free(vm);
-
-    if (NULL != top)
-        free(top);
-
-    if (NULL != rs) {
-        if (NULL != rs->m)
-            free(rs->m);
-
-        if (NULL != rs->parity)
-            free(rs->parity);
-
+    // Row j holds what parity packet j is made of: its coefficient for each data packet
+    rs->parity = malloc(parity_shards * data_shards);
+    if (rs->parity == NULL) {
         free(rs);
+        return NULL;
     }
-
-    return NULL;
+    for (int j = 0; j < parity_shards; j++) {
+        for (int i = 0; i < data_shards; i++)
+            rs->parity[j * data_shards + i] = inverse[(parity_shards + i) ^ j];
+    }
+    return rs;
 }
 
 void reed_solomon_release(reed_solomon* rs) {
     if (NULL != rs) {
-        if (NULL != rs->m)
-            free(rs->m);
-
         if (NULL != rs->parity)
             free(rs->parity);
 
         free(rs);
     }
-}
-
-/**
- * decode one shard
- * input:
- * rs
- * original data_blocks[rs->data_shards][block_size]
- * dec_fec_blocks[nr_fec_blocks][block_size]
- * fec_block_nos: fec pos number in original fec_blocks
- * erased_blocks: erased blocks in original data_blocks
- * nr_fec_blocks: the number of erased blocks
- * */
-static int reed_solomon_decode(reed_solomon* rs, unsigned char **data_blocks, int block_size, unsigned char **dec_fec_blocks, unsigned int *fec_block_nos, unsigned int *erased_blocks, int nr_fec_blocks) {
-    /* use stack instead of malloc, define a small number of DATA_SHARDS_MAX to save memory */
-    gf dataDecodeMatrix[DATA_SHARDS_MAX*DATA_SHARDS_MAX];
-    unsigned char* subShards[DATA_SHARDS_MAX];
-    unsigned char* outputs[DATA_SHARDS_MAX];
-    gf* m = rs->m;
-    int i, j, c, swap, subMatrixRow, dataShards;
-
-    /* the erased_blocks should always sorted
-     * if sorted, nr_fec_blocks times to check it
-     * if not, sort it here
-     * */
-    for (i = 0; i < nr_fec_blocks; i++) {
-        swap = 0;
-        for (j = i+1; j < nr_fec_blocks; j++) {
-            if (erased_blocks[i] > erased_blocks[j]) {
-                /* the prefix is bigger than the following, swap */
-                c = erased_blocks[i];
-                erased_blocks[i] = erased_blocks[j];
-                erased_blocks[j] = c;
-
-                swap = 1;
-            }
-        }
-        if (!swap)
-            break;
-    }
-
-    j = 0;
-    subMatrixRow = 0;
-    dataShards = rs->data_shards;
-    for (i = 0; i < dataShards; i++) {
-        if (j < nr_fec_blocks && i == (int)erased_blocks[j])
-            j++;
-        else {
-            /* this row is ok */
-            for (c = 0; c < dataShards; c++)
-                dataDecodeMatrix[subMatrixRow*dataShards + c] = m[i*dataShards + c];
-
-            subShards[subMatrixRow] = data_blocks[i];
-            subMatrixRow++;
-        }
-    }
-
-    for (i = 0; i < nr_fec_blocks && subMatrixRow < dataShards; i++) {
-        subShards[subMatrixRow] = dec_fec_blocks[i];
-        j = dataShards + fec_block_nos[i];
-        for (c = 0; c < dataShards; c++)
-            dataDecodeMatrix[subMatrixRow*dataShards + c] = m[j*dataShards + c];
-
-        subMatrixRow++;
-    }
-
-    if (subMatrixRow < dataShards)
-        return -1;
-
-    invert_mat(dataDecodeMatrix, dataShards);
-
-    for (i = 0; i < nr_fec_blocks; i++) {
-        j = erased_blocks[i];
-        outputs[i] = data_blocks[j];
-        memmove(dataDecodeMatrix+i*dataShards, dataDecodeMatrix+j*dataShards, dataShards);
-    }
-
-    return code_some_shards(dataDecodeMatrix, subShards, outputs, dataShards, nr_fec_blocks, block_size);
 }
 
 /**
@@ -583,57 +397,122 @@ int reed_solomon_encode(reed_solomon* rs, unsigned char** shards, int nr_shards,
     return 0;
 }
 
-/**
- * reconstruct a big size of buffer
- * input:
- * rs
- * nr_shards: assert(0 == nr_shards % rs->data_shards)
- * shards[nr_shards][block_size]
- * marks[nr_shards] marks as errors
- * */
-int reed_solomon_reconstruct(reed_solomon* rs, unsigned char** shards, unsigned char* marks, int nr_shards, int block_size) {
-    unsigned char *dec_fec_blocks[DATA_SHARDS_MAX];
-    unsigned int fec_block_nos[DATA_SHARDS_MAX];
-    unsigned int erased_blocks[DATA_SHARDS_MAX];
-    unsigned char* fec_marks;
-    unsigned char **data_blocks, **fec_blocks;
-    int i, j, dn, pn, n;
-    int ds = rs->data_shards;
-    int ps = rs->parity_shards;
-    int err = 0;
+// Four bytes at once, wherever they lie (the sums of the repair aren't aligned if the size is no multiple of 4) and
+// whatever they hold
+typedef unsigned int __attribute__((__may_alias__, __aligned__(1))) word_t;
 
-    data_blocks = shards;
-    n = nr_shards / rs->shards;
-    fec_marks = marks + n*ds; //after all data, is't fec marks
-    fec_blocks = shards + n*ds;
+// How many words a round of sumOfProducts() takes, so that its 32 sums (8 KB) stay in the first level cache
+#define SUM_WORDS 64
 
-    for (j = 0; j < n; j++) {
-        dn = 0;
-        for (i = 0; i < ds; i++) {
-            if (marks[i])
-                erased_blocks[dn++] = i;
+// out = start + coeff[0] * in[0] + ... in GF(256), over size bytes. A table lookup per byte is slow without SIMD, so this
+// adds (XOR) four bytes at once: every packet goes into the sum of the low and into the sum of the high 4-bit digit of
+// its coefficient, and only these 2 * 15 sums are multiplied, bit by bit from the highest one. That takes the same time
+// for few packets as for many, so fewer than 16 (a block of the sound, a small frame) go through the table.
+static void sumOfProducts(gf* out, const gf* start, gf** in, const gf* coeff, int count, int size) {
+    if (count < 16) {
+        memcpy(out, start, size);
+        for (int i = 0; i < count; i++)
+            addmul(out, in[i], coeff[i], size);
+        return;
+    }
+    int words = size / 4;
+    for (int at = 0; at < words; at += SUM_WORDS) {
+        unsigned int sum[32][SUM_WORDS];
+        int n = words - at < SUM_WORDS ? words - at : SUM_WORDS;
+        memset(sum, 0, sizeof(sum));
+        for (int i = 0; i < count; i++) {
+            const word_t* w = (const word_t*)in[i] + at;
+            unsigned int* low = sum[coeff[i] & 15];
+            unsigned int* high = sum[16 + (coeff[i] >> 4)];
+            for (int k = 0; k < n; k++) {
+                low[k] ^= w[k];
+                high[k] ^= w[k];
+            }
         }
-        if (dn > 0) {
-            pn = 0;
-            for (i = 0; i < ps && pn < dn; i++) {
-                if (!fec_marks[i]) {
-                    //got valid fec row
-                    fec_block_nos[pn] = i;
-                    dec_fec_blocks[pn] = fec_blocks[i];
-                    pn++;
+        for (int k = 0; k < n; k++) {
+            unsigned int r = 0;
+            for (int bit = 7; bit >= 0; bit--) {
+                r = ((r & 0x7f7f7f7fu) << 1) ^ (((r >> 7) & 0x01010101u) * 0x1d);
+                for (int digit = 1; digit < 16; digit++) {
+                    if (digit >> (bit & 3) & 1)
+                        r ^= sum[(bit & 4) * 4 + digit][k];
                 }
             }
-
-            if (dn == pn) {
-                reed_solomon_decode(rs, data_blocks, block_size, dec_fec_blocks, fec_block_nos, erased_blocks, dn);
-            } else
-                err = -1;
+            ((word_t*)out)[at + k] = r ^ ((const word_t*)start)[at + k];
         }
-        data_blocks += ds;
-        marks += ds;
-        fec_blocks += ps;
-        fec_marks += ps;
     }
+    // The last 1 to 3 bytes of a size that is not a multiple of 4
+    for (int k = words * 4; k < size; k++) {
+        gf r = start[k];
+        for (int i = 0; i < count; i++)
+            r ^= gf_mul_table[(coeff[i] << 8) + in[i][k]];
+        out[k] = r;
+    }
+}
 
-    return err;
+/**
+ * Repair the lost data packets of one block
+ * input:
+ * rs
+ * shards[nr_shards][block_size]: the data packets, then the parity packets (nr_shards is rs->shards)
+ * marks[nr_shards]: marks a lost packet, whose buffer gets the repaired bytes if it is a data packet
+ * Returns 0, or -1 if the block can't be repaired: fewer parity packets arrived than data packets were lost, nr_shards
+ * isn't rs->shards, or no memory is left (then no buffer is touched).
+ *
+ * Only the lost packets are unknown, so this solves a system with one equation (parity packet) for each of them,
+ * instead of inverting a matrix with a row for every data packet of the block.
+ * */
+int reed_solomon_reconstruct(reed_solomon* rs, unsigned char** shards, unsigned char* marks, int nr_shards, int block_size) {
+    int ds = rs->data_shards, ps = rs->parity_shards;
+    int lost[DATA_SHARDS_MAX], rows[DATA_SHARDS_MAX], here[DATA_SHARDS_MAX];
+    int lostCount = 0, rowCount = 0, hereCount = 0;
+
+    if (nr_shards != rs->shards)
+        return -1;
+
+    for (int i = 0; i < ds; i++) {
+        if (marks[i])
+            lost[lostCount++] = i;
+        else
+            here[hereCount++] = i;
+    }
+    if (lostCount == 0)
+        return 0;
+
+    // One parity packet that arrived for each lost data packet
+    for (int j = 0; j < ps && rowCount < lostCount; j++) {
+        if (!marks[ds + j])
+            rows[rowCount++] = j;
+    }
+    if (rowCount < lostCount)
+        return -1;
+
+    // The equations of these parity packets for the lost packets alone, solved
+    gf solve[lostCount * lostCount];
+    for (int r = 0; r < lostCount; r++) {
+        for (int i = 0; i < lostCount; i++)
+            solve[r * lostCount + i] = rs->parity[rows[r] * ds + lost[i]];
+    }
+    if (invert_mat(solve, lostCount) != 0)
+        return -1;
+
+    // What is left of each of these parity packets without the data packets that arrived, then the lost packets from it
+    gf* sums = malloc(lostCount * block_size);
+    if (sums == NULL)
+        return -1;
+    gf *in[DATA_SHARDS_MAX], coeff[DATA_SHARDS_MAX];
+    for (int i = 0; i < hereCount; i++)
+        in[i] = shards[here[i]];
+    for (int r = 0; r < lostCount; r++) {
+        for (int i = 0; i < hereCount; i++)
+            coeff[i] = rs->parity[rows[r] * ds + here[i]];
+        sumOfProducts(&sums[r * block_size], shards[ds + rows[r]], in, coeff, hereCount, block_size);
+    }
+    for (int i = 0; i < lostCount; i++) {
+        memset(shards[lost[i]], 0, block_size);
+        for (int r = 0; r < lostCount; r++)
+            addmul(shards[lost[i]], &sums[r * block_size], solve[i * lostCount + r], block_size);
+    }
+    free(sums);
+    return 0;
 }

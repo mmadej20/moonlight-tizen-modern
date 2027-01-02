@@ -182,17 +182,41 @@ function replaceKnownStatsLabels(text) {
     .replace(/Video stream:/g, t('Video stream:'))
     .replace(/Codec:/g, t('Codec:'))
     .replace(/Incoming frame rate from network:/g, t('Incoming frame rate from network:'))
+    .replace(/Packet submission rate:/g, t('Packet submission rate:'))
     .replace(/Decoding frame rate:/g, t('Decoding frame rate:'))
     .replace(/Rendering frame rate:/g, t('Rendering frame rate:'))
     .replace(/Incoming bitrate from network:/g, t('Incoming bitrate from network:'))
     .replace(/Host processing latency min\/max\/average:/g, t('Host processing latency min/max/average:'))
     .replace(/Frames dropped by your network connection:/g, t('Frames dropped by your network connection:'))
+    .replace(/Frames dropped by your device:/g, t('Frames dropped by your device:'))
     .replace(/Average network latency:/g, t('Average network latency:'))
     .replace(/\bvariance:/g, t('variance:'))
     .replace(/\bN\/A\b/g, t('N/A'))
     .replace(/Average decoding time:/g, t('Average decoding time:'))
     .replace(/Average frame queue delay:/g, t('Average frame queue delay:'))
+    .replace(/Average packet queue delay:/g, t('Average packet queue delay:'))
+    .replace(/Average packet assembly time:/g, t('Average packet assembly time:'))
+    .replace(/Average frame pacing delay:/g, t('Average frame pacing delay:'))
+    .replace(/Average packet submission time:/g, t('Average packet submission time:'))
+    .replace(/Average frame receive time:/g, t('Average frame receive time:'))
+    .replace(/Longest frame receive time:/g, t('Longest frame receive time:'))
+    .replace(/Longest frame pacing delay:/g, t('Longest frame pacing delay:'))
+    .replace(/Longest packet submission time:/g, t('Longest packet submission time:'))
+    .replace(/Longest gap between frames:/g, t('Longest gap between frames:'))
+    .replace(/Frames arrive at:/g, t('Frames arrive at:'))
     .replace(/Average rendering time:/g, t('Average rendering time:'))
+    .replace(/Host frame intervals:/g, t('Host frame intervals:'))
+    .replace(/TV player frame intervals:/g, t('TV player frame intervals:'))
+    .replace(/\bdeviation\b/g, t('deviation'))
+    .replace(/off cadence/g, t('off cadence'))
+    .replace(/Video FEC recovered: (\d+) blocks \((\d+) packets\), (\d+) unrecoverable/g,
+      function(match, blocks, packets, unrec) {
+        return t('Video FEC recovered:') + ' ' + blocks + ' ' + t('blocks') + ' (' + packets + ' ' + t('packets') + '), ' + unrec + ' ' + t('unrecoverable');
+      })
+    .replace(/IDR frame requests: (\d+) sent, (\d+) held, slowest answer (\d+) ms/g,
+      function(match, sent, held, slowest) {
+        return t('IDR frame requests:') + ' ' + sent + ' ' + t('sent') + ', ' + held + ' ' + t('held') + ', ' + t('slowest answer') + ' ' + slowest + ' ' + t('ms');
+      })
     .replace(/Slow connection to PC\.\nReduce your bitrate!/g, t('Slow connection to PC.\nReduce your bitrate!'));
 }
 
@@ -260,6 +284,44 @@ if (typeof module !== 'undefined' && module.exports) {
   };
 }
 
+var rejectedVideoTrack = null;
+var streamCodecFallback = '';
+
+function parseVideoTrackRejection(text) {
+  var match = /^([^,]+),(\d+),(\d+),(\d+)$/.exec(String(text || '').trim());
+  if (!match) {
+    return null;
+  }
+  return {
+    codec: match[1],
+    width: parseInt(match[2], 10),
+    height: parseInt(match[3], 10),
+    fps: parseInt(match[4], 10),
+  };
+}
+
+function showVideoTrackRejection(rejection, codecFallback) {
+  var codec = rejection.codec;
+  console.warn('%c[messages.js, showVideoTrackRejection]', 'color: gray;',
+    'Warning: The TV rejected the video track: ' + codec + ' at ' + rejection.width + 'x' + rejection.height + '@' + rejection.fps +
+    (codecFallback ? ' (the host provided ' + codecFallback + ' instead of the selected codec)' : ''));
+  if (codec.indexOf('AV1') === 0) {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec === 'H.264' && codecFallback === 'H264' && (rejection.width > 1920 || rejection.height > 1080)) {
+    snackbarLogLong('The PC can\'t encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Choose a resolution up to 1080p.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec === 'H.264' && codecFallback === 'H264') {
+    snackbarLogLong('The PC can\'t encode the selected codec, so it sent %1$s, which the TV rejected at %2$sx%3$s@%4$s FPS. Lower the frame rate.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec === 'H.264' && (rejection.width > 1920 || rejection.height > 1080)) {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or a resolution up to 1080p.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec === 'H.264') {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Choose HEVC as the video codec, or lower the frame rate.', codec, rejection.width, rejection.height, rejection.fps);
+  } else if (codec.indexOf('Main10') >= 0) {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Turn off HDR, or lower the resolution or frame rate.', codec, rejection.width, rejection.height, rejection.fps);
+  } else {
+    snackbarLogLong('The TV rejected %1$s at %2$sx%3$s@%4$s FPS. Lower the resolution or frame rate.', codec, rejection.width, rejection.height, rejection.fps);
+  }
+}
+
 /**
  * handleMessage - Handles messages from the Wasm module
  *
@@ -272,12 +334,16 @@ function handleMessage(msg) {
   if (msg.indexOf('streamTerminated: ') === 0) {
     // A menu that is open goes first: it gives the controls back and leaves the views as they were before the stream
     StreamMenu.close();
-    // Release the audio scheduler of the Web Audio backend, which is a no-op for the EMSS backend
-    stopAudioScheduler();
     // The stream is over: the volume keys go back to the system, and the watch of the main thread stops
     VolumeControl.stop();
     LagWatch.stop();
     hideVolumeBar();
+    if (typeof stopLaunchScreenGamepadCancel === 'function') {
+      stopLaunchScreenGamepadCancel();
+    }
+    if (typeof setTvScreenSaver === 'function') {
+      setTvScreenSaver(true);
+    }
     if (typeof onStreamOverlayReset === 'function') {
       onStreamOverlayReset();
     }
@@ -290,6 +356,32 @@ function handleMessage(msg) {
     $('#wasm_module').css('display', 'none');
     // Show a termination snackbar message if the termination was unexpected
     var errorCode = parseInt(msg.replace('streamTerminated: ', ''));
+    var videoTrackRejection = rejectedVideoTrack;
+    rejectedVideoTrack = null;
+    var codecFallback = streamCodecFallback;
+    streamCodecFallback = '';
+    if (typeof onStreamTerminatedBeforeLeave === 'function') {
+      onStreamTerminatedBeforeLeave(errorCode);
+    }
+    if (typeof nativeStreamStartSent !== 'undefined') {
+      nativeStreamStartSent = false;
+    }
+    if (typeof resumeStreamAfterSettingsChange === 'function' && resumeStreamAfterSettingsChange(errorCode) === true) {
+      if (typeof resetAudioSchedulerForRetry === 'function') {
+        resetAudioSchedulerForRetry();
+      }
+      return;
+    }
+    var retryKind = errorCode === -100 ? 'noVideo' : (errorCode === -300 ? 'heldStart' : '');
+    if (retryKind && !wasStreamStoppedInBackground && typeof retryStreamStart === 'function' && retryStreamStart(retryKind) === true) {
+      // Keep the user-gesture AudioContext open across silent retry so Tizen autoplay policy does not suspend it
+      if (typeof resetAudioSchedulerForRetry === 'function') {
+        resetAudioSchedulerForRetry();
+      }
+      return;
+    }
+    // Release the audio scheduler of the Web Audio backend, which is a no-op for the EMSS backend
+    stopAudioScheduler();
     switch (errorCode) {
       case 0: // ML_ERROR_GRACEFUL_TERMINATION
         break;
@@ -309,7 +401,17 @@ function handleMessage(msg) {
         snackbarLogLong('The host PC reported a fatal video encoding error. Try disabling HDR mode, changing the streaming resolution, or changing your host PC\'s display resolution.');
         break;
       case -200: // ERROR_VIDEO_SETUP_FAILED
-        snackbarLogLong('The TV was unable to start the streaming with the selected video settings. Try reducing the resolution or frame rate and consider changing the codec.');
+        if (!videoTrackRejection) {
+          snackbarLogLong('The TV was unable to start the streaming with the selected video settings. Try reducing the resolution or frame rate and consider changing the codec.');
+        } else {
+          showVideoTrackRejection(videoTrackRejection, codecFallback);
+        }
+        break;
+      case -201: // ERROR_VIDEO_PLAYER_FAILED
+        snackbarLogLong('The video player of the TV stopped with an error during the stream. Start the stream again; if it keeps happening, try a lower bitrate, resolution or frame rate.');
+        break;
+      case -300: // ML_ERROR_RTSP_DECRYPT_FAILED
+        snackbarLogLong('The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.');
         break;
       default:
         snackbarLogLong('Connection terminated');
@@ -331,10 +433,20 @@ function handleMessage(msg) {
         console.error('%c[messages.js, handleMessage]', 'color: gray;', 'Error: Failed to reload the app list after stream termination:', error);
       }
     });
+  } else if (msg === 'ControlStreamConnected') {
+    if (typeof onControlStreamConnected === 'function') {
+      onControlStreamConnected();
+    }
   } else if (msg === 'Connection Established') {
     // Write where the time of this start went
     if (typeof finishStartTimeline === 'function') {
       finishStartTimeline();
+    }
+    if (typeof stopLaunchScreenGamepadCancel === 'function') {
+      stopLaunchScreenGamepadCancel();
+    }
+    if (typeof setTvScreenSaver === 'function') {
+      setTvScreenSaver(false);
     }
     if (typeof onStreamConnected === 'function') {
       onStreamConnected();
@@ -347,6 +459,27 @@ function handleMessage(msg) {
   } else if (msg.indexOf('ProgressMsg: ') === 0) {
     // Show progress message under loading spinner
     $('#loadingSpinnerMessage').text(translateBackendMessage(msg.replace('ProgressMsg: ', '')));
+  } else if (msg.indexOf('CodecFallbackMsg: ') === 0) {
+    switch (msg.replace('CodecFallbackMsg: ', '')) {
+      case 'HEVC':
+        streamCodecFallback = 'HEVC';
+        snackbarLogLong('The host PC can\'t encode the selected codec, so the stream uses HEVC instead.');
+        break;
+      case 'H264':
+        streamCodecFallback = 'H264';
+        snackbarLogLong('The host PC can\'t encode the selected codec, so the stream uses H.264 instead, which Samsung TVs generally decode only up to 1080p.');
+        break;
+      case 'SDR':
+        snackbarLogLong('The host PC can\'t encode 10-bit video with this codec, so the stream runs without HDR.');
+        break;
+      case 'SDR8':
+        snackbarLogLong('The host PC can\'t encode 10-bit video with this codec, so the stream uses 8-bit SDR instead.');
+        break;
+      default:
+        break;
+    }
+  } else if (msg.indexOf('VideoTrackRejected: ') === 0) {
+    rejectedVideoTrack = parseVideoTrackRejection(msg.replace('VideoTrackRejected: ', ''));
   } else if (msg.indexOf('TransientMsg: ') === 0) {
     // Show transient message as notification
     snackbarLogLong(translateBackendMessage(msg.replace('TransientMsg: ', '')));
@@ -372,9 +505,36 @@ function handleMessage(msg) {
     // Show the connection warnings overlay
     $('#connection-warnings').css('background', 'rgba(0, 0, 0, 0.5)');
     $('#connection-warnings').text(translateBackendMessage(msg.replace('WarningMsg: ', '')));
+  } else if (msg.indexOf('StatLevelMsg: ') === 0) {
+    var nextLevel = parseInt(msg.replace('StatLevelMsg: ', '').trim(), 10);
+    if (typeof onPerformanceStatsLevel === 'function') {
+      onPerformanceStatsLevel(nextLevel);
+    }
+  } else if (msg.indexOf('StatCompactMsg: ') === 0) {
+    if ((typeof isInGame !== 'undefined' && !isInGame) ||
+        (typeof getPerformanceStatsLevel === 'function' && getPerformanceStatsLevel() !== 1)) {
+      return;
+    }
+    var compactData = typeof StatsOverlaySupport !== 'undefined'
+      ? StatsOverlaySupport.parseCompactStats(msg.replace('StatCompactMsg: ', ''))
+      : null;
+    if (compactData) {
+      if (typeof onPerformanceStatsLevel !== 'function' && !$('#performanceStatsSwitch').prop('checked')) {
+        $('#performanceStatsBtn')[0].MaterialSwitch.on();
+        savePerformanceStats();
+        $('#performance-stats').css('display', 'inline-block');
+      }
+      var compactLine = StatsOverlaySupport.formatCompactLine(compactData, t);
+      if (typeof updateVideoStatsOverlay === 'function') {
+        updateVideoStatsOverlay(compactLine, { compact: true });
+      } else {
+        $('#performance-stats').css('display', 'inline-block').text(compactLine);
+      }
+    }
   } else if (msg.indexOf('NoStatMsg: ') === 0) {
-    // Toggle the performance stats switch and save the state
-    if ($('#performanceStatsSwitch').prop('checked')) {
+    if (typeof onPerformanceStatsLevel === 'function') {
+      onPerformanceStatsLevel(0, true);
+    } else if ($('#performanceStatsSwitch').prop('checked')) {
       $('#performanceStatsBtn')[0].MaterialSwitch.off();
       savePerformanceStats();
       $('#performance-stats').css('display', 'none');
@@ -388,16 +548,25 @@ function handleMessage(msg) {
     }
     StreamMenu.refresh();
   } else if (msg.indexOf('StatMsg: ') === 0) {
-    // Toggle the performance stats switch and save the state
-    if (!$('#performanceStatsSwitch').prop('checked')) {
+    if ((typeof isInGame !== 'undefined' && !isInGame) ||
+        (typeof getPerformanceStatsLevel === 'function' && getPerformanceStatsLevel() !== 2)) {
+      return;
+    }
+    if (typeof onPerformanceStatsLevel === 'function') {
+      onPerformanceStatsLevel(2, true);
+    } else if (!$('#performanceStatsSwitch').prop('checked')) {
       $('#performanceStatsBtn')[0].MaterialSwitch.on();
       savePerformanceStats();
       $('#performance-stats').css('display', 'inline-block');
     }
     // Show the performance statistics overlay
-    var statsText = translateBackendMessage(msg.replace('StatMsg: ', ''));
+    var fullBody = msg.replace('StatMsg: ', '');
+    var parsedFull = typeof StatsOverlaySupport !== 'undefined'
+      ? StatsOverlaySupport.parseFullStats(fullBody)
+      : { point: null, text: fullBody };
+    var statsText = translateBackendMessage(parsedFull.text);
     if (typeof updateVideoStatsOverlay === 'function') {
-      updateVideoStatsOverlay(statsText);
+      updateVideoStatsOverlay(statsText, { compact: false, graphPoint: parsedFull.point });
     } else {
       $('#performance-stats').css('background', 'rgba(0, 0, 0, 0.5)');
       $('#performance-stats').text(statsText);
@@ -410,6 +579,7 @@ function handleMessage(msg) {
     const strongMagnitude = parseFloat(eventData[2]);
     // The same path as the numbers that the native side posts directly: the latest value, at most every 50 ms
     rumbleThrottle.update(gamepadIdx, weakMagnitude, strongMagnitude);
+    if (typeof logRumbleSummaryIfDue === 'function') { logRumbleSummaryIfDue(); }
   } else if (msg.indexOf('mouseEmulationOn') === 0) {
     // Show mouse emulation enable status as a notification
     snackbarLogLong('Mouse emulation is activated');

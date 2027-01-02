@@ -4,6 +4,9 @@
 // This is a private header, but it just contains some time macros
 #include <enet/time.h>
 
+// Moonlight Plus: the limit of the IDR frame requests while an IDR frame is on its way
+#include "IdrRequestLimit.h"
+
 // NV control stream packet header for TCP
 typedef struct _NVCTL_TCP_PACKET_HEADER {
     unsigned short type;
@@ -85,6 +88,10 @@ static bool disconnectPending;
 static bool encryptedControlStream;
 static bool hdrEnabled;
 static SS_HDR_METADATA hdrMetadata;
+// Guards hdrEnabled and hdrMetadata, which the control receive thread writes and the video receive, decoder and
+// callback threads read (upstream 74a61b9; upstream makes hdrEnabled atomic, here it is read with the mutex held, since
+// the C11 atomics are not used with Emscripten 1.39). Nothing else is locked while it is held.
+static PLT_MUTEX hdrMutex;
 
 static int intervalGoodFrameCount;
 static int intervalTotalFrameCount;
@@ -98,6 +105,13 @@ static LINKED_BLOCKING_QUEUE invalidReferenceFrameTuples;
 static LINKED_BLOCKING_QUEUE frameFecStatusQueue;
 static LINKED_BLOCKING_QUEUE asyncCallbackQueue;
 static PLT_EVENT idrFrameRequiredEvent;
+
+// Moonlight Plus: the requests for an IDR frame of this stream (IdrRequestLimit.h). LiRequestIdrFrame() and
+// connectionReceivedIdrFrame() run on the threads of the receive path and the decoder, some of them with stateLock of
+// VideoDepacketizer.c held, and the IDR request thread decides under the same mutex. It is a leaf lock: nothing else
+// is locked while it is held, and the event is set and waited for after it is released.
+static PLT_MUTEX idrRequestLimitMutex;
+static IDR_REQUEST_LIMIT idrRequestLimit;
 
 static PPLT_CRYPTO_CONTEXT encryptionCtx;
 static PPLT_CRYPTO_CONTEXT decryptionCtx;
@@ -279,10 +293,13 @@ static bool supportsIdrFrameRequest;
 int initializeControlStream(void) {
     stopping = false;
     PltCreateEvent(&idrFrameRequiredEvent);
+    PltCreateMutex(&idrRequestLimitMutex);
+    IdrLimitReset(&idrRequestLimit);
     LbqInitializeLinkedBlockingQueue(&invalidReferenceFrameTuples, 20);
     LbqInitializeLinkedBlockingQueue(&frameFecStatusQueue, 8); // Limits number of frame status reports per periodic ping interval
     LbqInitializeLinkedBlockingQueue(&asyncCallbackQueue, 30);
     PltCreateMutex(&enetMutex);
+    PltCreateMutex(&hdrMutex);
 
     encryptedControlStream = APP_VERSION_AT_LEAST(7, 1, 431);
 
@@ -358,7 +375,9 @@ void destroyControlStream(void) {
     freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&frameFecStatusQueue));
     freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&asyncCallbackQueue));
 
+    PltDeleteMutex(&hdrMutex);
     PltDeleteMutex(&enetMutex);
+    PltDeleteMutex(&idrRequestLimitMutex);
 }
 
 static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) {
@@ -368,11 +387,15 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) 
         PQUEUED_FRAME_INVALIDATION_TUPLE qfit;
         qfit = malloc(sizeof(*qfit));
         if (qfit != NULL) {
+            int err;
+
             qfit->startFrame = startFrame;
             qfit->endFrame = endFrame;
-            if (LbqOfferQueueItem(&invalidReferenceFrameTuples, qfit, &qfit->entry) == LBQ_BOUND_EXCEEDED) {
-                // Too many invalidation tuples, so we need an IDR frame now
-                Limelog("RFI range list reached maximum size limit\n");
+
+            err = LbqOfferQueueItem(&invalidReferenceFrameTuples, qfit, &qfit->entry);
+            if (err != LBQ_SUCCESS) {
+                // Too many invalidation tuples (or the queue is shut down), so we need an IDR frame now
+                Limelog("Failed to queue RFI range: %d\n", err);
                 free(qfit);
                 LiRequestIdrFrame();
             }
@@ -392,8 +415,42 @@ void LiRequestIdrFrame(void) {
     // We require a full IDR frame to recover.
     freeBasicLbqList(LbqFlushQueueItems(&invalidReferenceFrameTuples));
 
+    // Moonlight Plus: note the request for the limit of IdrRequestLimit.h; the IDR request thread decides whether it
+    // is sent at once or held while the IDR frame of an earlier request is on its way
+    PltLockMutex(&idrRequestLimitMutex);
+    IdrLimitOnRequest(&idrRequestLimit, PltGetMillis());
+    PltUnlockMutex(&idrRequestLimitMutex);
+
     // Request the IDR frame
     PltSetEvent(&idrFrameRequiredEvent);
+}
+
+// Moonlight Plus: called by the depacketizer at the first packet of an IDR frame, where it stops waiting for one
+// (with stateLock held). The IDR frame answers every request before it and ends the hold of later ones
+// (IdrRequestLimit.h). The IDR request thread needn't wake for it: a held request was answered, and the next request
+// wakes it.
+void connectionReceivedIdrFrame(void) {
+    uint64_t nowMs = PltGetMillis();
+
+    PltLockMutex(&idrRequestLimitMutex);
+    IdrLimitOnIdrFrame(&idrRequestLimit, nowMs);
+    PltUnlockMutex(&idrRequestLimitMutex);
+}
+
+// Moonlight Plus: the requests for an IDR frame of this stream that were sent to the host, those held while the IDR
+// frame of an earlier one was on its way, and the longest time from a request to its IDR frame (see Limelight.h)
+void LiGetIdrFrameRequestStats(uint32_t* sent, uint32_t* held, uint32_t* slowestAnswerMs) {
+    PltLockMutex(&idrRequestLimitMutex);
+    if (sent != NULL) {
+        *sent = idrRequestLimit.sent;
+    }
+    if (held != NULL) {
+        *held = idrRequestLimit.held;
+    }
+    if (slowestAnswerMs != NULL) {
+        *slowestAnswerMs = idrRequestLimit.slowestAnswerMs;
+    }
+    PltUnlockMutex(&idrRequestLimitMutex);
 }
 
 // Invalidate reference frames lost by the network
@@ -417,7 +474,7 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
     PQUEUED_FRAME_FEC_STATUS queuedFecStatus = malloc(sizeof(*queuedFecStatus));
     if (queuedFecStatus != NULL) {
         queuedFecStatus->fecStatus = *fecStatus;
-        if (LbqOfferQueueItem(&frameFecStatusQueue, queuedFecStatus, &queuedFecStatus->entry) == LBQ_BOUND_EXCEEDED) {
+        if (LbqOfferQueueItem(&frameFecStatusQueue, queuedFecStatus, &queuedFecStatus->entry) != LBQ_SUCCESS) {
             free(queuedFecStatus);
         }
     }
@@ -658,7 +715,6 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
     if (encryptedControlStream) {
         PNVCTL_ENCRYPTED_PACKET_HEADER encPacket;
         PNVCTL_ENET_PACKET_HEADER_V2 packet;
-        char tempBuffer[256];
 
         enetPacket = enet_packet_create(NULL,
                                         sizeof(*encPacket) + AES_GCM_TAG_LENGTH + sizeof(*packet) + paylen,
@@ -677,8 +733,7 @@ static bool sendMessageEnet(short ptype, short paylen, const void* payload, uint
         encPacket->seq = currentEnetSequenceNumber++;
 
         // Construct the plaintext data for encryption
-        LC_ASSERT(sizeof(*packet) + paylen < sizeof(tempBuffer));
-        packet = (PNVCTL_ENET_PACKET_HEADER_V2)tempBuffer;
+        packet = (PNVCTL_ENET_PACKET_HEADER_V2)(((unsigned char*)(encPacket + 1)) + AES_GCM_TAG_LENGTH);
         packet->type = ptype;
         packet->payloadLength = paylen;
         memcpy(&packet[1], payload, paylen);
@@ -842,9 +897,38 @@ static bool sendMessageAndDiscardReply(short ptype, short paylen, const void* pa
 // pending receives first. It works around what appears to be a bug in ENet
 // where pending disconnects can cause loss of unprocessed received data.
 static int ignoreDisconnectIntercept(ENetHost* host, ENetEvent* event) {
-    if (host->receivedDataLength == sizeof(ENetProtocolHeader) + sizeof(ENetProtocolDisconnect)) {
+    if (host->receivedDataLength >= sizeof(ENetProtocolCommandHeader)) {
         ENetProtocolHeader* protoHeader = (ENetProtocolHeader*)host->receivedData;
-        ENetProtocolDisconnect* disconnect = (ENetProtocolDisconnect*)(protoHeader + 1);
+        enet_uint16 peerID = ENET_NET_TO_HOST_16(protoHeader->peerID);
+        size_t headerSize = (peerID & ENET_PROTOCOL_HEADER_FLAG_SENT_TIME) ?
+                            sizeof(ENetProtocolHeader) :
+                            sizeof(ENetProtocolHeader) - sizeof(protoHeader->sentTime);
+        ENetProtocolDisconnect* disconnect;
+
+        // ENet appends the checksum after the optional sentTime field.
+        if (host->checksum != NULL) {
+            headerSize += sizeof(enet_uint32);
+        }
+
+        // A disconnect datagram contains exactly one disconnect command.
+        if (host->receivedDataLength != headerSize + sizeof(ENetProtocolDisconnect)) {
+            return 0;
+        }
+
+        disconnect = (ENetProtocolDisconnect*)(host->receivedData + headerSize);
+        enet_uint8 sessionID = (peerID & ENET_PROTOCOL_HEADER_SESSION_MASK) >> ENET_PROTOCOL_HEADER_SESSION_SHIFT;
+
+        peerID &= ~(ENET_PROTOCOL_HEADER_FLAG_MASK | ENET_PROTOCOL_HEADER_SESSION_MASK);
+
+        // This runs before ENet validates the packet at all, so only act on disconnects
+        // that are addressed to our peer and come from the address we're talking to.
+        // Anything else is left for ENet's own processing.
+        if (peer == NULL ||
+            peerID != peer->incomingPeerID ||
+            sessionID != peer->incomingSessionID ||
+            !enet_address_equal(&host->receivedPeerAddress, &peer->address)) {
+            return 0;
+        }
 
         if ((disconnect->header.command & ENET_PROTOCOL_COMMAND_MASK) == ENET_PROTOCOL_COMMAND_DISCONNECT) {
             Limelog("ENet disconnect event pending\n");
@@ -948,7 +1032,7 @@ static void asyncCallbackThreadFunc(void* context) {
                 queuedCb = nextCb;
             }
 
-            ListenerCallbacks.setHdrMode(hdrEnabled);
+            ListenerCallbacks.setHdrMode(LiGetCurrentHostDisplayHdrMode());
             break;
 
         case IDX_SET_MOTION_EVENT:
@@ -1192,6 +1276,8 @@ static void controlReceiveThreadFunc(void* context) {
 
                 BbInitializeWrappedBuffer(&bb, (char*)ctlHdr, sizeof(*ctlHdr), packetLength - sizeof(*ctlHdr), BYTE_ORDER_LITTLE);
 
+                PltLockMutex(&hdrMutex);
+
                 BbGet8(&bb, &enableByte);
                 if (IS_SUNSHINE()) {
                     // Zero the metadata buffer to properly handle older servers if we have to add new fields
@@ -1212,6 +1298,8 @@ static void controlReceiveThreadFunc(void* context) {
                 }
 
                 hdrEnabled = (enableByte != 0);
+
+                PltUnlockMutex(&hdrMutex);
             }
 
             // Process client callbacks in a separate thread
@@ -1289,10 +1377,17 @@ static void controlReceiveThreadFunc(void* context) {
                 // message once it sends this message, so we mark the peer as fully
                 // disconnected now to avoid delays waiting for an ack that will
                 // never arrive.
+                //
+                // Moonlight Plus (from host-termination.patch of Nightjar): the reason
+                // of the host is reported before the peer is disconnected. A thread that
+                // sends on the control stream (input, loss stats, IDR and RFI requests)
+                // fails once the peer is disconnected and reports a generic error, which
+                // used to win when it came in between. The shim in Connection.c takes the
+                // first reason and runs the callback of the client on a thread of its own.
+                ListenerCallbacks.connectionTerminated((int)terminationErrorCode);
                 PltLockMutex(&enetMutex);
                 enet_peer_disconnect_now(peer, 0);
                 PltUnlockMutex(&enetMutex);
-                ListenerCallbacks.connectionTerminated((int)terminationErrorCode);
                 free(ctlHdr);
                 return;
             }
@@ -1317,7 +1412,7 @@ static void lossStatsThreadFunc(void* context) {
         memset(&fecStatusTally, 0, sizeof(fecStatusTally));
 
         BbInitializeWrappedBuffer(&byteBuffer, periodicPingPayload, 0, sizeof(periodicPingPayload), BYTE_ORDER_LITTLE);
-        BbPut16(&byteBuffer, 4); // Length of payload
+        BbPut32(&byteBuffer, 4); // Length of payload
         BbPut32(&byteBuffer, 0); // Timestamp?
 
         while (!PltIsThreadInterrupted(&lossStatsThread)) {
@@ -1526,14 +1621,46 @@ static void invalidateRefFramesFunc(void* context) {
     }
 }
 
+// Moonlight Plus: the window in which further requests are held after one was sent (IdrRequestLimit.h), from the
+// round trip time that ENet measures on the control stream (read like LiGetEstimatedRttInfo() does for the statistics,
+// without enetMutex: a stale value only moves the window within its bounds) and the frame rate of the stream
+static uint32_t idrRequestWindowMs(void) {
+    uint32_t rttMs = 0;
+    bool rttKnown = LiGetEstimatedRttInfo(&rttMs, NULL);
+
+    return IdrLimitWindowMs(rttKnown, rttMs, StreamConfig.fps);
+}
+
 static void requestIdrFrameFunc(void* context) {
+    // Moonlight Plus: with a held request, how long to wait at most for the end of its hold (IdrRequestLimit.h)
+    uint32_t waitMs = 0;
+
     while (!PltIsThreadInterrupted(&requestIdrFrameThread)) {
-        PltWaitForEvent(&idrFrameRequiredEvent);
+        bool send;
+
+        if (waitMs > 0) {
+            PltWaitForEventTimeout(&idrFrameRequiredEvent, (int)waitMs);
+        }
+        else {
+            PltWaitForEvent(&idrFrameRequiredEvent);
+        }
         PltClearEvent(&idrFrameRequiredEvent);
 
         if (stopping) {
             // Bail if we're stopping
             return;
+        }
+
+        // Moonlight Plus: send the request now, or hold it while the IDR frame of the last one is on its way
+        {
+            uint32_t windowMs = idrRequestWindowMs();
+
+            PltLockMutex(&idrRequestLimitMutex);
+            send = IdrLimitNext(&idrRequestLimit, PltGetMillis(), windowMs, &waitMs);
+            PltUnlockMutex(&idrRequestLimitMutex);
+        }
+        if (!send) {
+            continue;
         }
 
         // Any pending reference frame invalidation requests are now redundant
@@ -1632,7 +1759,10 @@ bool isControlDataInTransit(void) {
 bool LiGetEstimatedRttInfo(uint32_t* estimatedRtt, uint32_t* estimatedRttVariance) {
     bool ret = false;
 
-    PltLockMutex(&enetMutex);
+    // We do not acquire enetMutex here because we're just reading metrics
+    // and observing a torn write every once in a while is totally fine.
+    // The peer pointer points to memory reserved inside the client object,
+    // so it's guaranteed that it will never go away underneath us.
     if (peer != NULL && peer->state == ENET_PEER_STATE_CONNECTED) {
         if (estimatedRtt != NULL) {
             *estimatedRtt = peer->roundTripTime;
@@ -1644,7 +1774,6 @@ bool LiGetEstimatedRttInfo(uint32_t* estimatedRtt, uint32_t* estimatedRttVarianc
 
         ret = true;
     }
-    PltUnlockMutex(&enetMutex);
 
     return ret;
 }
@@ -1686,6 +1815,9 @@ int startControlStream(void) {
         // NB: It is important to do this before connecting because there's logic in the connect
         // retransmission code to detect QoS-intolerant routes and disable QoS marking for those.
         enet_socket_set_option (client->socket, ENET_SOCKOPT_QOS, 1);
+
+        // Moonlight Plus: log whether the socket took the DSCP marking, which ENet sets without reporting it
+        logSocketQos(client->socket, RemoteAddr.ss_family, "Control", SOCK_QOS_NOT_SET_HERE);
 
         // Connect to the host
         peer = enet_host_connect(client, &remoteAddress, CTRL_CHANNEL_COUNT, ControlConnectData);
@@ -1976,14 +2108,30 @@ int startControlStream(void) {
 }
 
 bool LiGetCurrentHostDisplayHdrMode(void) {
-    return hdrEnabled;
+    bool enabled;
+
+    PltLockMutex(&hdrMutex);
+    enabled = hdrEnabled;
+    PltUnlockMutex(&hdrMutex);
+
+    return enabled;
 }
 
 bool LiGetHdrMetadata(PSS_HDR_METADATA metadata) {
-    if (!IS_SUNSHINE() || !hdrEnabled) {
+    if (!IS_SUNSHINE()) {
+        return false;
+    }
+
+    PltLockMutex(&hdrMutex);
+
+    // Check inside the lock, so that the metadata is the one of the HDR mode it reads
+    if (!hdrEnabled) {
+        PltUnlockMutex(&hdrMutex);
         return false;
     }
 
     *metadata = hdrMetadata;
+    PltUnlockMutex(&hdrMutex);
+
     return true;
 }

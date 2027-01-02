@@ -26,6 +26,7 @@
 #include "owned_pthread.hpp"
 #include "request_registry.hpp"
 #include "rumble_dedupe.hpp"
+#include "compact_stats.hpp"
 #include "stream_menu_gate.hpp"
 #include "stop_sequence.hpp"
 
@@ -35,13 +36,6 @@
 #include "samsung/wasm/elementary_media_track_listener.h"
 #include "samsung/html/html_media_element.h"
 #include "samsung/html/html_media_element_listener.h"
-
-// Uncomment this line to enable the profiling infrastructure
-// #define ENABLE_PROFILING 1
-
-// Use this define to choose the time threshold in milliseconds above
-// which a profiling message is printed
-#define PROFILING_MESSAGE_THRESHOLD 1
 
 #define DR_FLAG_FORCE_SW_DECODE 0x01
 
@@ -86,6 +80,13 @@ typedef struct _VIDEO_STATS {
   uint64_t maxSubmitTimeUs;
   uint32_t maxFrameGapMs;
   uint32_t maxPlayoutBufferUs;
+  // How long the frames took to arrive (first packet to the last one, from the decode unit in microseconds) and how fast
+  // their packets came in (arrivalBytes per arrivalTimeUs, at IP level), over the frames that carry such figures
+  uint64_t totalReceiveTimeUs;
+  uint64_t maxReceiveTimeUs;
+  uint64_t totalArrivalTimeUs;
+  uint64_t totalArrivalBytes;
+  uint32_t arrivalFrames;
   uint32_t lastRtt;
   uint32_t lastRttVariance;
   float totalFps;
@@ -111,6 +112,8 @@ constexpr const char* kCanvasName = "#wasm_module";
 // Error code reported when the TV rejects the video stream or doesn't start it in time,
 // which usually means the TV doesn't support the selected resolution or frame rate
 #define ERROR_VIDEO_SETUP_FAILED -200
+// Error code reported when the TV media player fails or keeps rejecting frames after playback started
+#define ERROR_VIDEO_PLAYER_FAILED -201
 
 class MoonlightInstance {
   public:
@@ -122,6 +125,9 @@ class MoonlightInstance {
     std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
     std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
     bool sdr10Bit);
+  void SetNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata, bool efficientSurround);
+  void SetNextControllerOptions(std::string controllerType, std::string controllerMappings);
+  void SetPageHidden(bool hidden);
   MessageResult StopStream();
 
   MessageResult CancelRequest(int callbackId);
@@ -141,8 +147,10 @@ class MoonlightInstance {
   EM_BOOL HandleKeyDown(const EmscriptenKeyboardEvent& event);
   EM_BOOL HandleKeyUp(const EmscriptenKeyboardEvent& event);
 
+  void FlushMouseMovement();
   void ReportMouseMovement();
 
+  void SetControllerOptions(const std::string& controllerType, const std::string& controllerMappings);
   void HandleGamepadInputState(bool rumbleFeedback, bool mouseEmulation, bool flipABfaceButtons, bool flipXYfaceButtons);
   // Returns whether a controller is in use, which sets how soon the next poll is due
   bool PollGamepads();
@@ -155,20 +163,12 @@ class MoonlightInstance {
   void StopConnection(int errorCode);
   OperationOutcome CloseMediaSource();
 
-  static uint32_t ProfilerGetPackedMillis();
-  static uint64_t ProfilerGetMillis();
-  static uint64_t ProfilerUnpackTime(uint32_t packedTime);
-  static void ProfilerPrintPackedDelta(const char* message, uint32_t packedTimeA, uint32_t packedTimeB);
-  static void ProfilerPrintDelta(const char* message, uint64_t timeA, uint64_t timeB);
-  static void ProfilerPrintPackedDeltaFromNow(const char* message, uint32_t packedTime);
-  static void ProfilerPrintDeltaFromNow(const char* message, uint64_t time);
-  static void ProfilerPrintWarning(const char* message);
-
   static void* ConnectionThreadFunc(void* context);
   static void* InputThreadFunc(void* context);
   static void* StopThreadFunc(void* context);
 
   static void ClStageStarting(int stage);
+  static void ClStageComplete(int stage);
   static void ClStageFailed(int stage, int errorCode);
   static void ClConnectionStarted(void);
   static void ClConnectionTerminated(int errorCode);
@@ -177,6 +177,12 @@ class MoonlightInstance {
   static void ClLogMessage(const char* format, ...);
   static void ClControllerRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor);
   static void ClConnectionStatusUpdate(int connectionStatus);
+  static void ClSetHdrMode(bool enabled);
+
+  void OnHostHdrModeChanged(bool enabled);
+
+  bool IsStreamRunning() const { return m_Running.load() && !m_ConnectionCancelled.load(); }
+  bool RefreshPicture();
 
   void DidChangeFocus(bool got_focus);
   bool InitializeRenderingSurface(int width, int height);
@@ -188,6 +194,7 @@ class MoonlightInstance {
   static void AddVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst);
   static void FormatVideoStats(VIDEO_STATS& stats, char* output, int length);
   void TogglePerformanceStats();
+  int GetPerformanceStatsLevel() const { return m_PerformanceStatsLevel.load(); }
   static void DeliverStatMessage(int messageAddress);
 
   static int AudDecInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, void* context, int arFlags);
@@ -215,9 +222,18 @@ class MoonlightInstance {
     void OnSourceOpen() override;
     void OnSourceOpenPending() override;
     void OnSourceClosed() override;
+    void OnPipelineError(samsung::wasm::MediaPipelineError error, const char* message) override;
   private:
     MoonlightInstance* m_Instance;
     const MediaOperationEpoch::Context m_MediaContext;
+  };
+  class MediaElementListener
+    : public samsung::html::HTMLMediaElementListener {
+  public:
+    explicit MediaElementListener(MoonlightInstance* instance);
+    void OnError(samsung::html::MediaError error, const char* message) override;
+  private:
+    MoonlightInstance* m_Instance;
   };
   class AudioTrackListener
     : public samsung::wasm::ElementaryMediaTrackListener {
@@ -309,14 +325,29 @@ class MoonlightInstance {
   bool m_DecryptHostAudioEnabled;
   bool m_HdrModeEnabled;
   bool m_Sdr10BitEnabled;
+  bool m_HdrMetadataEnabled = false;
   bool m_FullRangeEnabled;
   bool m_GameModeEnabled;
   bool m_DisableWarningsEnabled;
+  int m_RequestedVideoFormat = 0;
   std::atomic<bool> m_PerformanceStatsEnabled{false};
+  // Off, Compact or Full (compact_stats.hpp); m_PerformanceStatsEnabled is true for the last two
+  std::atomic<int> m_PerformanceStatsLevel{0};
 
   STREAM_CONFIGURATION m_StreamConfig;
+  bool m_NextVideoQos = true;
+  bool m_NextAudioQos = true;
+  bool m_NextHdrMetadata = false;
+  bool m_NextEfficientSurround = true;
+  bool m_EfficientSurround = true;
+  std::string m_NextControllerType;
+  std::string m_NextControllerMappings;
+  std::string m_ControllerType;
+  std::string m_ControllerMappings;
+  std::atomic<bool> m_PageHidden{false};
   ConnectionLifecycle m_ConnectionLifecycle;
   std::atomic<bool> m_ConnectionCancelled{false};
+  std::atomic<bool> m_VideoSourceFailed{false};
   std::atomic<bool> m_TerminationReported{false};
   std::atomic<int> m_StopErrorCode{0};
   std::atomic<bool> m_Running{false};
@@ -333,8 +364,8 @@ class MoonlightInstance {
   std::atomic<bool> m_MouseLocked;
   long m_MouseLastPosX;
   long m_MouseLastPosY;
-  bool m_WaitingForAllModifiersUp;
-  std::atomic<float> m_AccumulatedTicks;
+  std::atomic<int32_t> m_AccumulatedMilliTicks;
+  std::atomic<int32_t> m_AccumulatedMilliTicksX;
   std::atomic<int32_t> m_MouseDeltaX;
   std::atomic<int32_t> m_MouseDeltaY;
   uint32_t m_HttpThreadPoolSequence;
@@ -354,6 +385,8 @@ class MoonlightInstance {
     m_MediaCallbackListenerOwners;
   MediaOperationEpoch::Context m_StreamMediaContext;
   MediaCallbackListeners* m_CurrentMediaListeners;
+  // Declared before m_MediaElement so it outlives the media element that holds it as its listener
+  MediaElementListener m_MediaElementListener;
   samsung::html::HTMLMediaElement m_MediaElement;
   std::unique_ptr<samsung::wasm::ElementaryMediaStreamSource> m_Source;
   samsung::wasm::ElementaryMediaTrack m_AudioTrack;
@@ -386,6 +419,9 @@ MessageResult startStream(std::string host, int httpPort, std::string width, std
   std::string audioBackend, std::string audioConfig, bool audioSync, int audioJitterMs, bool playHostAudio, bool decryptHostAudio,
   std::string videoCodec, bool hdrMode, bool fullRange, bool gameMode, bool disableWarnings, bool performanceStats, bool speculativeRfi,
   bool sdr10Bit);
+void setNextStreamOptions(bool videoQos, bool audioQos, bool hdrMetadata, bool efficientSurround);
+void setNextControllerOptions(std::string controllerType, std::string controllerMappings);
+void setPageHidden(bool hidden);
 MessageResult stopStream();
 
 MessageResult cancelRequest(int callbackId);

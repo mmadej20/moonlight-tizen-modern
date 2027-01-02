@@ -1,4 +1,6 @@
 #include "moonlight_wasm.hpp"
+#include "controller_mapping.hpp"
+#include "controller_type.hpp"
 
 #include <iostream>
 #include <array>
@@ -14,6 +16,7 @@
 #include <algorithm>
 #include <vector>
 #include <atomic>
+#include <limits>
 
 #include <Limelight.h>
 #include <emscripten/emscripten.h>
@@ -26,6 +29,11 @@ const short STOP_STREAM_BUTTONS = BACK_FLAG | PLAY_FLAG | LB_FLAG | RB_FLAG;
 
 // Bitmask for gamepad combo buttons to toggle the performance stats overlay
 const short PERF_STATS_BUTTONS = BACK_FLAG | LB_FLAG | RB_FLAG | X_FLAG;
+
+// Mouse emulation tuning
+static constexpr double kMouseStickDeadzone = 0.15;
+static constexpr float kMouseMaxSpeed = 18.0f;
+static constexpr float kMouseMaxHighResScroll = 60.0f;
 
 // Flag for gamepad to track controller rumble state
 bool rumbleFeedbackSwitch = false;
@@ -41,8 +49,16 @@ static_assert(StreamMenuGate::kSelectFlag == BACK_FLAG, "The stream menu gate ho
 bool flipABfaceButtonsSwitch = false;
 bool flipXYfaceButtonsSwitch = false;
 
+// Per-stream controller type override and button mappings/stick calibrations (latched on StartStream)
+static uint8_t s_ControllerTypeOverride = LI_CTYPE_UNKNOWN;
+static ControllerMappings s_ControllerMappings;
+
+// Shared mouse button state across all active controllers while mouse emulation is enabled
+static int s_EmulatedMouseButtons = 0;
+static std::map<int, bool> s_ComboTriggered;
+static std::map<int, std::chrono::time_point<std::chrono::steady_clock>> s_ActivatePressTimes;
+
 // For explanation on ordering, see: https://www.w3.org/TR/gamepad/#remapping
-// Enumeration for gamepad buttons
 enum GamepadButton {
   A, B, X, Y,
   LeftBumper, RightBumper,
@@ -51,11 +67,10 @@ enum GamepadButton {
   LeftStick, RightStick,
   Up, Down, Left, Right,
   Special,
+  TouchpadOrMisc,
   Count,
 };
 
-// For explanation on ordering, see: https://www.w3.org/TR/gamepad/#remapping
-// Enumeration for gamepad axis
 enum GamepadAxis {
   LeftX = 0,
   LeftY = 1,
@@ -63,85 +78,54 @@ enum GamepadAxis {
   RightY = 3,
 };
 
-// Per-slot state used for Tizen placeholder filtering, id tracking and arrival announcements
 struct ControllerSlotState {
-  bool seenTimestamp = false; // true once a non-zero timestamp was observed for this id
-  bool announced = false; // true after LiSendControllerArrivalEvent succeeded
-  std::string id; // last known Gamepad.id (used to detect replacements)
+  bool seenTimestamp = false;
+  bool announced = false;
+  uint8_t announcedType = LI_CTYPE_UNKNOWN;
+  std::string id;
 };
 
 static ControllerSlotState slotState[kMaxControllers];
 
-// Whether every poll asks the main thread once (see gamepad_sampling.hpp) or once per slot. Only the input thread
-// polls, and StartStream resets these while that thread is not running.
 static bool s_UseBulkGamepadSampling = true;
 static bool s_LoggedSamplingMode = false;
 static bool s_LoggedSamplingFailure = false;
 
-// What the host already knows about each controller. Only the input thread uses it while a stream runs.
 static ControllerSendFilter s_ControllerSendFilter;
 
-// Monotonic milliseconds for the send filter
 static int64_t MonotonicNowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
            std::chrono::steady_clock::now().time_since_epoch())
     .count();
 }
 
-// The last rumble values passed on to the interface. Only the thread of the control stream uses it while a stream runs.
 static RumbleDedupe s_RumbleDedupe;
 
-// Detect controller family from Gamepad.id (PS / Xbox / Nintendo / Unknown)
-static uint8_t GetControllerType(const char* id) {
-  // Guard against null or empty id strings
-  if (!id || !*id) {
-    return LI_CTYPE_UNKNOWN;
-  }
-
-  // Lower-case the id once so all substring checks are case-insensitive
-  std::string lower(id);
-  for (char& c : lower) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-
-  // Helper for simple substring search on the lower-cased id
-  const auto contains = [&](const char* needle) {
-    return lower.find(needle) != std::string::npos;
-  };
-
-  // PlayStation (DualSense, DualShock, Sony vendor 054c)
-  if (contains("vendor: 054c") || contains("vendor:054c") ||
-      lower.find("054c-") == 0 ||
-      contains("dualsense") || contains("dualshock") ||
-      contains("playstation") ||
-      contains("sony interactive entertainment") ||
-      contains("sony computer entertainment")) {
-    return LI_CTYPE_PS;
-  }
-
-  // Xbox (vendor 045e)
-  if (contains("vendor: 045e") || contains("vendor:045e") ||
-      lower.find("045e-") == 0 || contains("xbox")) {
-    return LI_CTYPE_XBOX;
-  }
-
-  // Nintendo (vendor 057e, Joy-Con, Pro Controller)
-  if (contains("vendor: 057e") || contains("vendor:057e") ||
-      lower.find("057e-") == 0 ||
-      contains("nintendo") || contains("joy-con")) {
-    return LI_CTYPE_NINTENDO;
-  }
-
-  return LI_CTYPE_UNKNOWN;
+static int ExtraButton17Flag(uint8_t controllerType) {
+  return controllerType == LI_CTYPE_PS ? TOUCHPAD_FLAG : MISC_FLAG;
 }
 
-// Build the supported-buttons mask advertised in the arrival event (respects face-button flips)
-static uint32_t GetSupportedButtons(int numButtons, bool flipAB, bool flipXY) {
-  // Standard Gamepad layout; triggers are analog so they contribute no flags
+static int ButtonFlagForIndex(int index) {
+  static constexpr int kButtonFlags[kMappedButtons] = {
+    A_FLAG, B_FLAG, X_FLAG, Y_FLAG,
+    LB_FLAG, RB_FLAG,
+    0, 0,
+    BACK_FLAG, PLAY_FLAG,
+    LS_CLK_FLAG, RS_CLK_FLAG,
+    UP_FLAG, DOWN_FLAG, LEFT_FLAG, RIGHT_FLAG,
+  };
+  return (index >= 0 && index < kMappedButtons) ? kButtonFlags[index] : 0;
+}
+
+static uint8_t EffectiveControllerType(const char* id) {
+  return s_ControllerTypeOverride != LI_CTYPE_UNKNOWN ? s_ControllerTypeOverride : GetControllerType(id);
+}
+
+static uint32_t GetSupportedButtons(int numButtons, bool flipAB, bool flipXY, uint8_t controllerType, bool hasCustomMapping) {
   static constexpr uint32_t kButtons[] = {
     A_FLAG, B_FLAG, X_FLAG, Y_FLAG,
     LB_FLAG, RB_FLAG,
-    0, 0, // triggers are analog, not flags
+    0, 0,
     BACK_FLAG, PLAY_FLAG,
     LS_CLK_FLAG, RS_CLK_FLAG,
     UP_FLAG, DOWN_FLAG, LEFT_FLAG, RIGHT_FLAG,
@@ -150,151 +134,200 @@ static uint32_t GetSupportedButtons(int numButtons, bool flipAB, bool flipXY) {
 
   uint32_t flags = 0;
   const int limit = std::min(numButtons, 17);
-
-  // Iterate through the buttons and set the appropriate flags
   for (int i = 0; i < limit; ++i) {
     auto flag = kButtons[i];
-    // Mirror the same swaps used by GetButtonFlags()
-    if (flipAB && i < 2) {
-      flag = kButtons[1 - i];       // swap A ↔ B
-    } else if (flipXY && i >= 2 && i < 4) {
-      flag = kButtons[5 - i];       // swap X ↔ Y
+    if (!hasCustomMapping) {
+      if (flipAB && i < 2) {
+        flag = kButtons[1 - i];
+      } else if (flipXY && i >= 2 && i < 4) {
+        flag = kButtons[5 - i];
+      }
     }
     flags |= flag;
   }
-
+  if (numButtons > 17) {
+    flags |= static_cast<uint32_t>(ExtraButton17Flag(controllerType));
+  }
+  if (numButtons > 18) {
+    flags |= MISC_FLAG;
+  }
   return flags;
 }
 
-// Function to map gamepad buttons to flags
-static short GetButtonFlags(const EmscriptenGamepadEvent& gamepad) {
-  // Triggers are considered analog buttons in the "Emscripten API", however they need
-  // to be passed in separate arguments for "Limelight" (it even lacks flags for them).
-
-  const int* buttonMasks = nullptr;
-  int buttonMasksSize = 0;
-
-  // Define button mapping with A/B and X/Y swapped
-  static const int buttonMasksABXY[] = {
-    B_FLAG, A_FLAG, Y_FLAG, X_FLAG,
-    LB_FLAG, RB_FLAG,
-    0 /* LT */, 0 /* RT */,
-    BACK_FLAG, PLAY_FLAG,
-    LS_CLK_FLAG, RS_CLK_FLAG,
-    UP_FLAG, DOWN_FLAG, LEFT_FLAG, RIGHT_FLAG,
-    SPECIAL_FLAG,
-  };
-  // Define button mapping with A/B swapped
-  static const int buttonMasksAB[] = {
-    B_FLAG, A_FLAG, X_FLAG, Y_FLAG,
-    LB_FLAG, RB_FLAG,
-    0 /* LT */, 0 /* RT */,
-    BACK_FLAG, PLAY_FLAG,
-    LS_CLK_FLAG, RS_CLK_FLAG,
-    UP_FLAG, DOWN_FLAG, LEFT_FLAG, RIGHT_FLAG,
-    SPECIAL_FLAG,
-  };
-  // Define button mapping with X/Y swapped
-  static const int buttonMasksXY[] = {
-    A_FLAG, B_FLAG, Y_FLAG, X_FLAG,
-    LB_FLAG, RB_FLAG,
-    0 /* LT */, 0 /* RT */,
-    BACK_FLAG, PLAY_FLAG,
-    LS_CLK_FLAG, RS_CLK_FLAG,
-    UP_FLAG, DOWN_FLAG, LEFT_FLAG, RIGHT_FLAG,
-    SPECIAL_FLAG,
-  };
-  // Define default button mapping
-  static const int buttonMasksDefault[] = {
-    A_FLAG, B_FLAG, X_FLAG, Y_FLAG,
-    LB_FLAG, RB_FLAG,
-    0 /* LT */, 0 /* RT */,
-    BACK_FLAG, PLAY_FLAG,
-    LS_CLK_FLAG, RS_CLK_FLAG,
-    UP_FLAG, DOWN_FLAG, LEFT_FLAG, RIGHT_FLAG,
-    SPECIAL_FLAG,
-  };
-
-  // Check if the A/B or X/Y face buttons switches are checked
-  if (flipABfaceButtonsSwitch && flipXYfaceButtonsSwitch) {
-    // Swap both A/B and X/Y buttons
-    buttonMasks = buttonMasksABXY;
-    buttonMasksSize = sizeof(buttonMasksABXY) / sizeof(buttonMasksABXY[0]);
-  } else if (flipABfaceButtonsSwitch) { // Check if the A/B face buttons switch is checked
-    // Swap A and B buttons
-    buttonMasks = buttonMasksAB;
-    buttonMasksSize = sizeof(buttonMasksAB) / sizeof(buttonMasksAB[0]);
-  } else if (flipXYfaceButtonsSwitch) { // Check if the X/Y face buttons switch is checked
-    // Swap X and Y buttons
-    buttonMasks = buttonMasksXY;
-    buttonMasksSize = sizeof(buttonMasksXY) / sizeof(buttonMasksXY[0]);
-  } else {
-    // Default buttons layout
-    buttonMasks = buttonMasksDefault;
-    buttonMasksSize = sizeof(buttonMasksDefault) / sizeof(buttonMasksDefault[0]);
-  }
-
-  short result = 0;
-
-  // Iterate through the gamepad buttons and set the corresponding flags
-  for (int i = 0; i < gamepad.numButtons && i < buttonMasksSize; ++i) {
+static int GetPhysicalButtonFlags(const EmscriptenGamepadEvent& gamepad, uint8_t controllerType) {
+  int result = 0;
+  const int limit = std::min(gamepad.numButtons, kMappedButtons);
+  for (int i = 0; i < limit; ++i) {
     if (gamepad.digitalButton[i] == EM_TRUE) {
-      result |= buttonMasks[i];
+      result |= ButtonFlagForIndex(i);
     }
   }
-
+  if (gamepad.numButtons > 16 && gamepad.digitalButton[16] == EM_TRUE) {
+    result |= SPECIAL_FLAG;
+  }
+  if (gamepad.numButtons > 17 && gamepad.digitalButton[17] == EM_TRUE) {
+    result |= ExtraButton17Flag(controllerType);
+  }
+  if (gamepad.numButtons > 18 && gamepad.digitalButton[18] == EM_TRUE) {
+    result |= MISC_FLAG;
+  }
   return result;
 }
 
-// Called when gamepad settings change; clears announced flags so arrival is re-sent with updated data
-void MoonlightInstance::HandleGamepadInputState(bool rumbleFeedback, bool mouseEmulation, bool flipABfaceButtons, bool flipXYfaceButtons) {
-  // Force re-announce on next poll so the host gets the updated button map / capabilities
-  for (int i = 0; i < kMaxControllers; ++i) {
-    slotState[i].announced = false;
+static void ComputeMappedGamepadState(const EmscriptenGamepadEvent& gamepad, uint8_t controllerType,
+                                      const ControllerMapping* mapping,
+                                      int* outFlags, unsigned char* outLT, unsigned char* outRT,
+                                      short* outLX, short* outLY, short* outRX, short* outRY) {
+  int buttonFlags = 0;
+  double leftTrig = (gamepad.numButtons > GamepadButton::LeftTrigger) ? gamepad.analogButton[GamepadButton::LeftTrigger] : 0.0;
+  double rightTrig = (gamepad.numButtons > GamepadButton::RightTrigger) ? gamepad.analogButton[GamepadButton::RightTrigger] : 0.0;
+
+  const bool hasCustomTargets = (mapping != nullptr) && HasCustomButtonTargets(*mapping);
+  if (hasCustomTargets) {
+    int physPressed[kMappedButtons] = {0};
+    double physValues[kMappedButtons] = {0.0};
+    const int count = std::min(gamepad.numButtons, kMappedButtons);
+    for (int i = 0; i < count; ++i) {
+      physPressed[i] = gamepad.digitalButton[i] == EM_TRUE ? 1 : 0;
+      physValues[i] = gamepad.analogButton[i];
+    }
+    bool mappedPressed[kMappedButtons];
+    double mappedValues[kMappedButtons];
+    MapButtons(mapping->targets, physPressed, physValues, count, mappedPressed, mappedValues);
+    for (int i = 0; i < kMappedButtons; ++i) {
+      if (mappedPressed[i]) {
+        buttonFlags |= ButtonFlagForIndex(i);
+      }
+    }
+    leftTrig = mappedValues[kMappedLeftTrigger];
+    rightTrig = mappedValues[kMappedRightTrigger];
+    if (gamepad.numButtons > 16 && gamepad.digitalButton[16] == EM_TRUE) {
+      buttonFlags |= SPECIAL_FLAG;
+    }
+    if (gamepad.numButtons > 17 && gamepad.digitalButton[17] == EM_TRUE) {
+      buttonFlags |= ExtraButton17Flag(controllerType);
+    }
+    if (gamepad.numButtons > 18 && gamepad.digitalButton[18] == EM_TRUE) {
+      buttonFlags |= MISC_FLAG;
+    }
+  } else {
+    buttonFlags = GetPhysicalButtonFlags(gamepad, controllerType);
+    if (flipABfaceButtonsSwitch) {
+      const bool hadA = (buttonFlags & A_FLAG) != 0;
+      const bool hadB = (buttonFlags & B_FLAG) != 0;
+      buttonFlags &= ~(A_FLAG | B_FLAG);
+      if (hadA) buttonFlags |= B_FLAG;
+      if (hadB) buttonFlags |= A_FLAG;
+    }
+    if (flipXYfaceButtonsSwitch) {
+      const bool hadX = (buttonFlags & X_FLAG) != 0;
+      const bool hadY = (buttonFlags & Y_FLAG) != 0;
+      buttonFlags &= ~(X_FLAG | Y_FLAG);
+      if (hadX) buttonFlags |= Y_FLAG;
+      if (hadY) buttonFlags |= X_FLAG;
+    }
   }
 
-  // Every stream log states how the controllers are read
+  double lx = (gamepad.numAxes > GamepadAxis::LeftX) ? gamepad.axis[GamepadAxis::LeftX] : 0.0;
+  double ly = (gamepad.numAxes > GamepadAxis::LeftY) ? gamepad.axis[GamepadAxis::LeftY] : 0.0;
+  double rx = (gamepad.numAxes > GamepadAxis::RightX) ? gamepad.axis[GamepadAxis::RightX] : 0.0;
+  double ry = (gamepad.numAxes > GamepadAxis::RightY) ? gamepad.axis[GamepadAxis::RightY] : 0.0;
+
+  if (mapping != nullptr) {
+    if (mapping->sticks[0].valid) {
+      const StickCalibration& s = mapping->sticks[0];
+      lx = CalibrateAxis(lx, s.centreX, s.minX, s.maxX);
+      ly = CalibrateAxis(ly, s.centreY, s.minY, s.maxY);
+    }
+    if (mapping->sticks[1].valid) {
+      const StickCalibration& s = mapping->sticks[1];
+      rx = CalibrateAxis(rx, s.centreX, s.minX, s.maxX);
+      ry = CalibrateAxis(ry, s.centreY, s.minY, s.maxY);
+    }
+  }
+
+  leftTrig = std::isfinite(leftTrig) ? std::max(0.0, std::min(1.0, leftTrig)) : 0.0;
+  rightTrig = std::isfinite(rightTrig) ? std::max(0.0, std::min(1.0, rightTrig)) : 0.0;
+  lx = std::isfinite(lx) ? std::max(-1.0, std::min(1.0, lx)) : 0.0;
+  ly = std::isfinite(ly) ? std::max(-1.0, std::min(1.0, ly)) : 0.0;
+  rx = std::isfinite(rx) ? std::max(-1.0, std::min(1.0, rx)) : 0.0;
+  ry = std::isfinite(ry) ? std::max(-1.0, std::min(1.0, ry)) : 0.0;
+
+  *outFlags = buttonFlags;
+  *outLT = static_cast<unsigned char>(leftTrig * std::numeric_limits<unsigned char>::max());
+  *outRT = static_cast<unsigned char>(rightTrig * std::numeric_limits<unsigned char>::max());
+  *outLX = static_cast<short>(lx * std::numeric_limits<short>::max());
+  *outLY = static_cast<short>(-ly * std::numeric_limits<short>::max());
+  *outRX = static_cast<short>(rx * std::numeric_limits<short>::max());
+  *outRY = static_cast<short>(-ry * std::numeric_limits<short>::max());
+}
+
+void MoonlightInstance::SetControllerOptions(const std::string& controllerType, const std::string& controllerMappings) {
+  s_ControllerTypeOverride = GetControllerTypeFromSetting(controllerType);
+  s_ControllerMappings = ParseControllerMappings(controllerMappings);
+  if (s_ControllerTypeOverride != LI_CTYPE_UNKNOWN) {
+    ClLogMessage("Controller type override: %s\n", GetControllerTypeName(s_ControllerTypeOverride));
+  }
+  if (!s_ControllerMappings.empty()) {
+    ClLogMessage("Loaded %u controller button mapping profile(s)\n", static_cast<unsigned>(s_ControllerMappings.size()));
+  }
+}
+
+static void SyncEmulatedMouseButtons(int desiredMask) {
+  const int prev = s_EmulatedMouseButtons;
+  const int buttons[3] = { BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT };
+  for (int i = 0; i < 3; ++i) {
+    const int bit = 1 << i;
+    const bool wasDown = (prev & bit) != 0;
+    const bool isDown = (desiredMask & bit) != 0;
+    if (isDown && !wasDown) {
+      LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, buttons[i]);
+    } else if (!isDown && wasDown) {
+      LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, buttons[i]);
+    }
+  }
+  s_EmulatedMouseButtons = desiredMask;
+}
+
+void MoonlightInstance::HandleGamepadInputState(bool rumbleFeedback, bool mouseEmulation, bool flipABfaceButtons, bool flipXYfaceButtons) {
+  for (int i = 0; i < kMaxControllers; ++i) {
+    slotState[i].announced = false;
+    slotState[i].announcedType = LI_CTYPE_UNKNOWN;
+  }
+
   s_LoggedSamplingMode = false;
   s_LoggedSamplingFailure = false;
+  s_EmulatedMouseButtons = 0;
+  s_ComboTriggered.clear();
+  s_ActivatePressTimes.clear();
 
-  // A new connection knows no controller state yet, and nothing vibrates
   s_ControllerSendFilter.ResetAll();
   s_RumbleDedupe.Reset();
 
-  // A new stream starts with the stream menu closed, whatever happened to the last one
   MenuGate().SetCaptured(false);
 
-  // Store the new settings for use during polling
   rumbleFeedbackSwitch = rumbleFeedback;
   mouseEmulationSwitch = mouseEmulation;
   flipABfaceButtonsSwitch = flipABfaceButtons;
   flipXYfaceButtonsSwitch = flipXYfaceButtons;
 }
 
-// The way to read the controllers when the bulk call is not available: one synchronous call to the main thread to
-// sample, one for the slot count and one for every slot
 static GamepadSample SampleGamepadSlotsPerCall(EmscriptenGamepadEvent* events) {
-  // Guard check if sampling gamepad data is not successful
   if (emscripten_sample_gamepad_data() != EMSCRIPTEN_RESULT_SUCCESS) {
     MoonlightInstance::ClLogMessage("Failed to sample gamepad data!\n");
     return {false, 0, 0, false};
   }
 
-  // Query how many gamepad slots the browser currently exposes
   const auto numGamepads = emscripten_get_num_gamepads();
-  // Guard check if retrieving the number of gamepads is not supported
   if (numGamepads == EMSCRIPTEN_RESULT_NOT_SUPPORTED) {
     MoonlightInstance::ClLogMessage("Failed to get number of gamepads!\n");
     return {false, 0, 0, false};
   }
 
-  // Cap at the protocol maximum of 16 controllers
   const int limit = std::min(numGamepads, kMaxControllers);
 
-  // Read every browser slot once so later logic can work from a stable snapshot
   uint32_t presentMask = 0;
   for (int i = 0; i < limit; ++i) {
-    // Check if the gamepad status retrieval is successful for the current slot
     if (emscripten_get_gamepad_status(i, &events[i]) == EMSCRIPTEN_RESULT_SUCCESS) {
       presentMask |= 1u << i;
     }
@@ -304,20 +337,15 @@ static GamepadSample SampleGamepadSlotsPerCall(EmscriptenGamepadEvent* events) {
 
 // Function to poll gamepad input. Returns whether a controller is in use.
 bool MoonlightInstance::PollGamepads() {
-  // The state of the slots in this poll. Only the input thread polls, and only the slots that the sample reports as
-  // present are read, so the array is not cleared between polls (clearing 16 slots 200 times per second is waste).
   static EmscriptenGamepadEvent events[kMaxControllers];
 
   GamepadSample sample = {false, 0, 0, false};
   if (s_UseBulkGamepadSampling) {
     sample = DecodeGamepadSample(SampleGamepadSlots(events, kMaxControllers));
     if (sample.unavailable) {
-      // This build cannot do it, so every poll uses the per-call API from now on
       s_UseBulkGamepadSampling = false;
       s_LoggedSamplingMode = false;
     } else if (!sample.ok) {
-      // The browser threw while it was read. The per-call API would throw the same way inside a call that the main
-      // thread runs for this thread, so skip this poll and try again at the next one.
       if (!s_LoggedSamplingFailure) {
         s_LoggedSamplingFailure = true;
         ClLogMessage("Gamepad sampling: the browser failed to read the controllers, trying again\n");
@@ -338,260 +366,213 @@ bool MoonlightInstance::PollGamepads() {
     return false;
   }
 
-  // Prevent repeated trigger while the button combo is held down
-  static std::map<int, bool> comboTriggered;
-
-  // Snapshot slots, build physical-index mask, and collect removals / arrivals
   short activeGamepadMask = 0;
   std::vector<int> removed;
   std::vector<int> arrived;
 
-  // Cap at the protocol maximum of 16 controllers
   const int limit = std::min(sample.count, kMaxControllers);
 
-  // Presence flags of this poll
   bool slotPresent[kMaxControllers] = { false };
   for (int i = 0; i < limit; ++i) {
     slotPresent[i] = GamepadSlotPresent(sample, i);
   }
 
-  // See matching logic in "[utils.js] getConnectedGamepadMask()" - these must stay in sync!
-
-  // Decide per slot: still real, removed, or newly arrived
   for (int i = 0; i < kMaxControllers; ++i) {
     ControllerSlotState& state = slotState[i];
 
-    const bool connected = slotPresent[i] && events[i].connected; // slot exists and reports connected
-    const char* currentId = (connected && events[i].id) ? events[i].id : ""; // current Gamepad.id (or empty)
-    const double timestamp = connected ? events[i].timestamp : 0.0; // current timestamp (0 if disconnected)
-    const bool sameDevice = (state.id == currentId); // true when the id has not changed
+    const bool connected = slotPresent[i] && events[i].connected;
+    const char* currentId = (connected && events[i].id) ? events[i].id : "";
+    const double timestamp = connected ? events[i].timestamp : 0.0;
+    const bool sameDevice = (state.id == currentId);
 
-    // Real = connected and (non-zero timestamp, or previously seen real with same id)
-    // This keeps the Tizen placeholder workaround while detecting replacements
     const bool real = connected && (timestamp != 0.0 || (sameDevice && state.seenTimestamp));
 
-    // Previously announced but gone or replaced → queue removal
     if (state.announced && (!real || !sameDevice)) {
       removed.push_back(i);
       state.announced = false;
     }
 
-    // Not a real controller (placeholder or disconnected) → clear state and skip
     if (!real) {
-      state = {}; // clear so a future different device starts fresh
+      state = {};
       continue;
     }
 
-    // Record identity and mark this physical bit in the active mask
     state.id = currentId;
     state.seenTimestamp = true;
     activeGamepadMask |= static_cast<short>(1 << i);
 
-    // Queue an arrival event if we have not announced this device yet
     if (!state.announced) {
       arrived.push_back(i);
     }
   }
 
-  // Send zeroed events for removed / replaced controllers so the host cleans up
   for (int i : removed) {
     LiSendMultiControllerEvent(i, activeGamepadMask & ~(1 << i), 0, 0, 0, 0, 0, 0, 0);
     s_ControllerSendFilter.Reset(i);
   }
 
-  // Announce new (or re-arrived) controllers so Sunshine can pick the right profile
   for (int i : arrived) {
     const auto& gamepad = events[i];
-    const uint8_t type = GetControllerType(gamepad.id);
-    const uint32_t buttons = GetSupportedButtons(gamepad.numButtons, flipABfaceButtonsSwitch, flipXYfaceButtonsSwitch);
+    const uint8_t type = EffectiveControllerType(gamepad.id);
+    const int mapIdx = FindControllerMapping(s_ControllerMappings, gamepad.id);
+    const bool hasCustomMapping = mapIdx >= 0 && HasCustomButtonTargets(s_ControllerMappings[mapIdx]);
+    const uint32_t buttons = GetSupportedButtons(gamepad.numButtons, flipABfaceButtonsSwitch, flipXYfaceButtonsSwitch, type, hasCustomMapping);
 
-    // Only advertise capabilities the browser actually provides
     uint16_t capabilities = (gamepad.numButtons > 7) ? LI_CCAP_ANALOG_TRIGGERS : 0;
 
-    // The browser Gamepad API does not expose motion, battery, RGB or touchpad
-    // data. Only advertise rumble when our existing feedback path can use it.
     if (rumbleFeedbackSwitch) {
       const int hasRumble = MAIN_THREAD_EM_ASM_INT({
-        var gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-        var gamepad = gamepads[$0];
-        return !!(gamepad && gamepad.vibrationActuator && typeof gamepad.vibrationActuator.playEffect === 'function');
+        try {
+          var gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+          var gamepad = gamepads ? gamepads[$0] : null;
+          return !!(gamepad && gamepad.vibrationActuator && typeof gamepad.vibrationActuator.playEffect === 'function');
+        } catch (error) {
+          return 0;
+        }
       }, i);
-      // Advertise rumble only when the actuator is actually available
       if (hasRumble) {
         capabilities |= LI_CCAP_RUMBLE;
       }
     }
 
-    // On failure leave un-announced; next poll will retry
     if (LiSendControllerArrivalEvent(i, activeGamepadMask, type, buttons, capabilities) == 0) {
       slotState[i].announced = true;
-      // The host starts from a fresh controller, so its first state is sent at once
+      slotState[i].announcedType = type;
       s_ControllerSendFilter.Reset(i);
     }
   }
 
-  // A stream menu that the pad opened and the page did not take over (the message was lost, the page failed to open it) gives the
-  // input back to the game instead of leaving the controller dead until the next stream
   if (MenuGate().ReleaseIfNotTaken(MonotonicNowMs())) {
     ClLogMessage("The page did not open the stream menu in time, so the controllers go back to the game\n");
   }
 
+  int aggregatedMouseButtons = 0;
+  float totalMouseX = 0.0f;
+  float totalMouseY = 0.0f;
+  float totalScrollX = 0.0f;
+  float totalScrollY = 0.0f;
+  bool anyMouseSent = false;
+
   // Process live input for every real, already-announced controller
   for (int gamepadID = 0; gamepadID < limit; ++gamepadID) {
-    // Skip slots that are inactive or still waiting for a successful arrival
     if (!(activeGamepadMask & (1 << gamepadID)) || !slotState[gamepadID].announced) {
       continue;
     }
 
     const auto& gamepad = events[gamepadID];
+    const uint8_t controllerType = slotState[gamepadID].announcedType;
+    const int buttonFlags = GetPhysicalButtonFlags(gamepad, controllerType);
 
-    // Process input for active gamepad
-    const auto buttonFlags = GetButtonFlags(gamepad);
-    const auto leftTrigger = gamepad.analogButton[GamepadButton::LeftTrigger]
-      * std::numeric_limits<unsigned char>::max();
-    const auto rightTrigger = gamepad.analogButton[GamepadButton::RightTrigger]
-      * std::numeric_limits<unsigned char>::max();
-    const auto leftStickX = gamepad.axis[GamepadAxis::LeftX]
-      * std::numeric_limits<short>::max();
-    const auto leftStickY = -gamepad.axis[GamepadAxis::LeftY]
-      * std::numeric_limits<short>::max();
-    const auto rightStickX = gamepad.axis[GamepadAxis::RightX]
-      * std::numeric_limits<short>::max();
-    const auto rightStickY = -gamepad.axis[GamepadAxis::RightY]
-      * std::numeric_limits<short>::max();
-
-    // Holding Select alone for a second opens the stream menu. The gate takes the input from the host at once, and the page is
-    // told (without making this thread wait for it) to show the menu
+    // Shortcut combos always run on physical buttons regardless of button remapping.
     if (MenuGate().UpdateHold(gamepadID, MonotonicNowMs(), static_cast<uint16_t>(buttonFlags))) {
       PostToJsAsync(std::string("streamMenuOpen"));
     }
 
-    // Check if the current button flags match the defined button combination on the gamepad
-    if (buttonFlags == STOP_STREAM_BUTTONS) {
-      // Terminate the connection
+    if (static_cast<uint16_t>(buttonFlags) == STOP_STREAM_BUTTONS) {
       stopStream();
       return false;
-    } else if (buttonFlags == PERF_STATS_BUTTONS) {
-      if (!comboTriggered[gamepadID]) {
-        // Toggle performance stats overlay
+    } else if (static_cast<uint16_t>(buttonFlags) == PERF_STATS_BUTTONS) {
+      if (!s_ComboTriggered[gamepadID]) {
         toggleStats();
-        // Mark combo as triggered until buttons are released
-        comboTriggered[gamepadID] = true;
+        s_ComboTriggered[gamepadID] = true;
       }
     } else {
-      // Reset when buttons are released
-      comboTriggered[gamepadID] = false;
+      s_ComboTriggered[gamepadID] = false;
     }
 
-    // While the stream menu is open the buttons belong to it, and Start does not toggle the mouse emulation
     const bool menuCaptured = MenuGate().IsCaptured();
 
-    // Check if the mouse emulation switch is checked
     if (mouseEmulationSwitch) {
-      static std::map<int, std::chrono::time_point<std::chrono::steady_clock>> activatePressTimes;
-      // Toggle mouse emulation on and off based on how long the PLAY/START button is pressed
       if (!menuCaptured && (buttonFlags & PLAY_FLAG)) {
-        if (activatePressTimes.find(gamepadID) == activatePressTimes.end()) {
-          activatePressTimes[gamepadID] = std::chrono::steady_clock::now();
+        if (s_ActivatePressTimes.find(gamepadID) == s_ActivatePressTimes.end()) {
+          s_ActivatePressTimes[gamepadID] = std::chrono::steady_clock::now();
         }
         auto currentTime = std::chrono::steady_clock::now();
-        // Calculate the duration in milliseconds since the PLAY/START button was pressed
-        auto durationTime = std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - activatePressTimes[gamepadID]).count();
-        // If the button has been pressed for at least 1000 milliseconds (1 second)
+        auto durationTime = std::chrono::duration_cast<std::chrono::milliseconds>(currentTime - s_ActivatePressTimes[gamepadID]).count();
         if (durationTime >= 1000) {
-          // Toggle mouse emulation state
           if (!mouseEmulationActive) {
-            // Activate mouse emulation and notify the user
             mouseEmulationActive = true;
             PostToJs(std::string("mouseEmulationOn"));
           } else {
-            // Deactivate mouse emulation and notify the user
             mouseEmulationActive = false;
+            SyncEmulatedMouseButtons(0);
             PostToJs(std::string("mouseEmulationOff"));
           }
-          // Reset the PLAY/START press time to the current time after toggling
-          activatePressTimes[gamepadID] = std::chrono::steady_clock::now();
+          s_ActivatePressTimes[gamepadID] = std::chrono::steady_clock::now();
         }
       } else {
-        // If the PLAY/START button is not pressed, reset PLAY/START press time
-        activatePressTimes[gamepadID] = std::chrono::steady_clock::now();
+        s_ActivatePressTimes[gamepadID] = std::chrono::steady_clock::now();
       }
     } else {
-      // Deactivate mouse emulation if the mouse emulation switch is unchecked
-      mouseEmulationActive = false;
+      if (mouseEmulationActive.load()) {
+        mouseEmulationActive = false;
+        SyncEmulatedMouseButtons(0);
+      }
     }
 
-    // While the stream menu is open the host gets one neutral state and then nothing, and after it nothing until the buttons that
-    // were down are up (see stream_menu_gate.hpp)
     const auto decision = MenuGate().Decide(gamepadID, static_cast<uint16_t>(buttonFlags));
     if (decision != StreamMenuGate::SendDecision::Send) {
       if (decision == StreamMenuGate::SendDecision::SendNeutral) {
         LiSendMultiControllerEvent(gamepadID, activeGamepadMask, 0, 0, 0, 0, 0, 0, 0);
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_MIDDLE);
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-        // What the host holds is not what the filter remembers: the next state goes out at once
+        anyMouseSent = false;
+        aggregatedMouseButtons = 0;
+        SyncEmulatedMouseButtons(0);
         s_ControllerSendFilter.Reset(gamepadID);
       }
       continue;
     }
 
-    // If mouse emulation is active, then send mouse input to the desired handler (acts as a mouse)
+    const int mappingIndex = FindControllerMapping(s_ControllerMappings, gamepad.id);
+    const ControllerMapping* mapping = mappingIndex >= 0 ? &s_ControllerMappings[mappingIndex] : nullptr;
+
+    int mappedButtonFlags = 0;
+    unsigned char leftTrigger = 0;
+    unsigned char rightTrigger = 0;
+    short leftStickX = 0;
+    short leftStickY = 0;
+    short rightStickX = 0;
+    short rightStickY = 0;
+    ComputeMappedGamepadState(gamepad, controllerType, mapping,
+      &mappedButtonFlags, &leftTrigger, &rightTrigger, &leftStickX, &leftStickY, &rightStickX, &rightStickY);
+
     if (mouseEmulationActive) {
-      // Left Stick values are mapped to horizontal and vertical mouse movements
-      const float baseMouseSpeed = 10.0f;
-      const float leftStickMagnitude = std::sqrt(leftStickX * leftStickX + leftStickY * leftStickY) / std::numeric_limits<short>::max();
-      const float mouseSpeed = baseMouseSpeed * leftStickMagnitude;
-      const float mouseXDelta = static_cast<float>(leftStickX) / std::numeric_limits<short>::max() * mouseSpeed;
-      const float mouseYDelta = -static_cast<float>(leftStickY) / std::numeric_limits<short>::max() * mouseSpeed;
-
-      // Send a mouse move event with the specified delta values for both horizontal (X-axis) and vertical (Y-axis) coordinates
-      LiSendMouseMoveEvent(static_cast<int>(mouseXDelta), static_cast<int>(mouseYDelta));
-
-      // Right Stick values are mapped to horizontal and vertical mouse scrolls
-      const float baseScrollSpeed = 1.0f;
-      const float rightStickMagnitude = std::sqrt(rightStickX * rightStickX + rightStickY * rightStickY) / std::numeric_limits<short>::max();
-      const float scrollSpeed = baseScrollSpeed * rightStickMagnitude;
-      const float scrollXDelta = static_cast<float>(rightStickX) / std::numeric_limits<short>::max() * scrollSpeed;
-      const float scrollYDelta = static_cast<float>(rightStickY) / std::numeric_limits<short>::max() * scrollSpeed;
-
-      // Send mouse scroll events with the specified delta values for both horizontal (X-axis) and vertical (Y-axis) coordinates
-      LiSendHScrollEvent(static_cast<int>(scrollXDelta));
-      LiSendScrollEvent(static_cast<int>(scrollYDelta));
-
-      // Face Buttons values are mapped to control mouse buttons
-      if (buttonFlags & (A_FLAG | LB_FLAG)) {
-        // Send a mouse button press event for the left button
-        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-      } else {
-        // Send a mouse button release event for the left button
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+      anyMouseSent = true;
+      const double lxNorm = static_cast<double>(leftStickX) / std::numeric_limits<short>::max();
+      const double lyNorm = static_cast<double>(leftStickY) / std::numeric_limits<short>::max();
+      const double leftMag = std::sqrt(lxNorm * lxNorm + lyNorm * lyNorm);
+      const double leftGain = ApplyMouseStickCurve(std::min(1.0, leftMag), kMouseStickDeadzone);
+      if (leftGain > 0.0 && leftMag > 0.0) {
+        totalMouseX += static_cast<float>((lxNorm / leftMag) * leftGain * kMouseMaxSpeed);
+        totalMouseY += static_cast<float>((-lyNorm / leftMag) * leftGain * kMouseMaxSpeed);
       }
-      if (buttonFlags & (X_FLAG | Y_FLAG)) {
-        // Send a mouse button press event for the Middle button
-        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_MIDDLE);
-      } else {
-        // Send a mouse button release event for the Middle button
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_MIDDLE);
+
+      const double rxNorm = static_cast<double>(rightStickX) / std::numeric_limits<short>::max();
+      const double ryNorm = static_cast<double>(rightStickY) / std::numeric_limits<short>::max();
+      const double rightMag = std::sqrt(rxNorm * rxNorm + ryNorm * ryNorm);
+      const double rightGain = ApplyMouseStickCurve(std::min(1.0, rightMag), kMouseStickDeadzone);
+      if (rightGain > 0.0 && rightMag > 0.0) {
+        totalScrollX += static_cast<float>((rxNorm / rightMag) * rightGain * kMouseMaxHighResScroll);
+        totalScrollY += static_cast<float>((ryNorm / rightMag) * rightGain * kMouseMaxHighResScroll);
       }
-      if (buttonFlags & (B_FLAG | RB_FLAG)) {
-        // Send a mouse button press event for the Right button
-        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
-      } else {
-        // Send a mouse button release event for the Right button
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+
+      if (mappedButtonFlags & (A_FLAG | LB_FLAG)) {
+        aggregatedMouseButtons |= 1;
+      }
+      if (mappedButtonFlags & (X_FLAG | Y_FLAG)) {
+        aggregatedMouseButtons |= 2;
+      }
+      if (mappedButtonFlags & (B_FLAG | RB_FLAG)) {
+        aggregatedMouseButtons |= 4;
       }
     } else {
-      // If mouse emulation is inactive, then send gamepad input to the desired handler (acts as a gamepad).
-      // The host keeps the last state, so it only gets a change, plus a reminder every 100 ms.
       const ControllerState state{
-        buttonFlags,
-        static_cast<unsigned char>(leftTrigger),
-        static_cast<unsigned char>(rightTrigger),
-        static_cast<short>(leftStickX),
-        static_cast<short>(leftStickY),
-        static_cast<short>(rightStickX),
-        static_cast<short>(rightStickY),
+        mappedButtonFlags,
+        leftTrigger,
+        rightTrigger,
+        leftStickX,
+        leftStickY,
+        rightStickX,
+        rightStickY,
         activeGamepadMask};
       if (s_ControllerSendFilter.ShouldSend(gamepadID, state, MonotonicNowMs())) {
         LiSendMultiControllerEvent(
@@ -601,18 +582,34 @@ bool MoonlightInstance::PollGamepads() {
     }
   }
 
+  if (anyMouseSent && !MenuGate().IsCaptured()) {
+    const int moveX = static_cast<int>(std::lround(totalMouseX));
+    const int moveY = static_cast<int>(std::lround(totalMouseY));
+    if (moveX != 0 || moveY != 0) {
+      LiSendMouseMoveEvent(moveX, moveY);
+    }
+    const short hScroll = static_cast<short>(std::max(-32768, std::min(32767, static_cast<int>(std::lround(totalScrollX)))));
+    const short vScroll = static_cast<short>(std::max(-32768, std::min(32767, static_cast<int>(std::lround(totalScrollY)))));
+    if (hScroll != 0) {
+      LiSendHighResHScrollEvent(hScroll);
+    }
+    if (vScroll != 0) {
+      LiSendHighResScrollEvent(vScroll);
+    }
+    SyncEmulatedMouseButtons(aggregatedMouseButtons);
+  } else if (s_EmulatedMouseButtons != 0) {
+    SyncEmulatedMouseButtons(0);
+  }
+
   return activeGamepadMask != 0;
 }
 
 // Function to send controller rumble feedback for gamepad
 void MoonlightInstance::ClControllerRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor) {
-  // Check if the rumble feedback switch is checked
   if (!rumbleFeedbackSwitch) {
     return;
   }
 
-  // The host repeats values, so only a change is passed on. The call does not wait for the interface (this is the
-  // thread of the control stream) and carries three plain numbers: the interface turns them into magnitudes.
   if (s_RumbleDedupe.ShouldPost(controllerNumber, lowFreqMotor, highFreqMotor)) {
     MAIN_THREAD_ASYNC_EM_ASM({
       if (typeof handleRumble === 'function') {
@@ -622,7 +619,6 @@ void MoonlightInstance::ClControllerRumble(unsigned short controllerNumber, unsi
   }
 }
 
-// The stream menu of the page: it takes the input from the host while it is open, and shows the state of the mouse emulation
 static void setInputCaptured(bool captured) {
   MenuGate().SetCaptured(captured);
 }
@@ -631,7 +627,6 @@ static bool isMouseEmulationActive() {
   return mouseEmulationActive.load();
 }
 
-// The same switch as the Start button held for a second, for the menu. It does nothing when the setting is off
 static void toggleMouseEmulation() {
   if (!mouseEmulationSwitch.load()) {
     return;

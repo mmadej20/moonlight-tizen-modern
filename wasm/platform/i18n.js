@@ -185,11 +185,43 @@
       }
     }
 
+    const selectSurroundQuality = document.getElementById('selectSurroundQuality');
+    if (selectSurroundQuality) {
+      const selectedItem = document.querySelector(`.surroundQualityMenu li[data-value="${selectSurroundQuality.dataset.value}"]`);
+      if (selectedItem) {
+        selectSurroundQuality.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
+      }
+    }
+
+    const selectControllerType = document.getElementById('selectControllerType');
+    if (selectControllerType) {
+      const selectedItem = document.querySelector(`.controllerTypeMenu li[data-value="${selectControllerType.dataset.value}"]`);
+      if (selectedItem) {
+        selectControllerType.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
+      }
+    }
+
     const selectCodec = document.getElementById('selectCodec');
     if (selectCodec) {
       const selectedItem = document.querySelector(`.videoCodecMenu li[data-value="${selectCodec.dataset.value}"]`);
       if (selectedItem) {
         selectCodec.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
+      }
+    }
+
+    const selectStatsPosition = document.getElementById('selectStatsPosition');
+    if (selectStatsPosition) {
+      const selectedItem = document.querySelector(`.statsPositionMenu li[data-value="${selectStatsPosition.dataset.value}"]`);
+      if (selectedItem) {
+        selectStatsPosition.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
+      }
+    }
+
+    const selectSortAppsList = document.getElementById('selectSortAppsList');
+    if (selectSortAppsList) {
+      const selectedItem = document.querySelector(`.sortAppsListMenu li[data-value="${selectSortAppsList.dataset.value}"]`);
+      if (selectedItem) {
+        selectSortAppsList.textContent = t(selectedItem.getAttribute('data-i18n') || selectedItem.textContent.trim());
       }
     }
   }

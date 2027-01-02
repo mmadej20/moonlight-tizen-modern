@@ -100,6 +100,20 @@ typedef struct _STREAM_CONFIGURATION {
     // in /launch and /resume requests.
     char remoteInputAesKey[16];
     char remoteInputAesIv[16];
+
+    // Moonlight Plus: if true, a stream on the local network asks the host to send its audio without QoS
+    // (x-nv-aqos.qosTrafficType 0 in the SDP, which turns off the DSCP tag of the audio socket of the host), while
+    // video keeps its QoS unless disableVideoQos is set. Some Wi-Fi access points handle audio in their voice queue
+    // badly. A remote stream asks for no QoS either way. False, the value of LiInitializeStreamConfiguration(), keeps
+    // the QoS of upstream.
+    bool disableAudioQos;
+
+    // Moonlight Plus: if true, a stream on the local network asks the host to send its video without QoS
+    // (x-nv-vqos[0].qosTrafficType 0 in the SDP, which turns off the DSCP tag of the video socket of the host), so that
+    // a Wi-Fi access point queues it as best effort instead of video, while the audio keeps its QoS unless
+    // disableAudioQos is set. A remote stream asks for no QoS either way. False, the value of
+    // LiInitializeStreamConfiguration(), keeps the QoS of upstream.
+    bool disableVideoQos;
 } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
 
 // Use this function to zero the stream configuration when allocated on the stack or heap
@@ -164,6 +178,24 @@ typedef struct _DECODE_UNIT {
     // time the decode unit is passed to submitDecodeUnit(), the total queue delay
     // can be calculated by LiGetMillis() - enqueueTimeMs.
     uint64_t enqueueTimeMs;
+
+    // The same two times in microseconds, with the epoch of LiGetMicroseconds() (Moonlight Plus, from
+    // upstream 82ee2d6, which replaced the two fields above with these). The millisecond fields are
+    // these divided by 1000, so both pairs come from the same reading of the clock.
+    uint64_t receiveTimeUs;
+    uint64_t enqueueTimeUs;
+
+    // How fast the data packets of this frame arrived (Moonlight Plus), for a rate in bytes per time: the time from
+    // the first packet to the last data packet of each FEC block of the frame, summed over its blocks, in
+    // microseconds, and the bytes of the data packets that arrived in that time (each block's after its first) with
+    // their IP and UDP headers, i.e. at IP level. Parity packets don't count: they follow the data of their block,
+    // and a block that arrived complete doesn't wait for them. A block that needed FEC recovery counts up to the
+    // parity packet that completed it, with the bytes of the parity packets it needed, so the slots of its missing
+    // packets count as time without bytes. Both are times when the receive thread read the packets. arrivalBytes is 0
+    // when the frame has no such figures: its blocks have a single packet each. arrivalTimeUs can be 0 with bytes
+    // (all its packets within one step of a coarse clock), and must then be added up all the same.
+    uint32_t arrivalTimeUs;
+    uint32_t arrivalBytes;
 
     // Presentation time in milliseconds with the epoch at the first captured frame.
     // This can be used to aid frame pacing or to drop old frames that were queued too
@@ -392,6 +424,16 @@ typedef void(*ConnListenerStageComplete)(int stage);
 // result in this callback being invoked, but it is not guaranteed.
 typedef void(*ConnListenerStageFailed)(int stage, int errorCode);
 
+// Moonlight Plus: this error is passed to ConnListenerStageFailed() for STAGE_RTSP_HANDSHAKE, and returned by
+// LiStartConnection(), when the host answers an encrypted RTSP request with a message that doesn't decrypt with the
+// key of this start (its AES-GCM tag doesn't verify). Sunshine answers like that while it still holds the launch
+// session of an earlier start: it keeps only one, for ping_timeout (10 seconds by default), drops the session of a
+// /launch or /resume that comes meanwhile and still answers it with success, and then checks and answers the RTSP
+// requests of that start with the key of the earlier one. Upstream reports it as -1, like most RTSP failures.
+// The value lies outside the -1xx codes above and the -2xx codes of the app (wasm/moonlight_wasm.hpp), and apart from
+// -1 the handshake fails only with socket errors and RTSP status codes, which are positive.
+#define ML_ERROR_RTSP_DECRYPT_FAILED -300
+
 // This callback is invoked after the connection is successfully established
 typedef void(*ConnListenerConnectionStarted)(void);
 
@@ -546,6 +588,11 @@ void LiStopConnection(void);
 // This function interrupts a pending LiStartConnection() call. This interruption happens asynchronously
 // so it is not safe to start another connection before the first LiStartConnection() call returns.
 void LiInterruptConnection(void);
+
+// This function ends an established connection with the given error code, as if the connection had failed on its
+// own: the client's connectionTerminated() callback runs once, on a separate thread. It's safe to call from the
+// decoder and renderer callbacks, which must not call LiStopConnection() themselves.
+void LiTerminateConnectionAsync(int errorCode);
 
 // Use to get a user-visible string to display initialization progress
 // from the integer passed to the ConnListenerStageXXX callbacks
@@ -828,6 +875,11 @@ int LiSendHighResHScrollEvent(short scrollAmount);
 // This function returns a time in milliseconds with an implementation-defined epoch.
 uint64_t LiGetMillis(void);
 
+// This function returns a time in microseconds with the same epoch as LiGetMillis(), so that
+// LiGetMicroseconds() / 1000 equals LiGetMillis() at the same moment (Moonlight Plus, from upstream 82ee2d6).
+// The resolution depends on the platform: in a browser, the clock may be rounded (e.g. to 0.1 ms).
+uint64_t LiGetMicroseconds(void);
+
 // This is a simplistic STUN function that can assist clients in getting the WAN address
 // for machines they find using mDNS over IPv4. This can be used to pre-populate the external
 // address for streaming after GFE stopped sending it a while back. wanAddr is returned in
@@ -837,6 +889,45 @@ int LiFindExternalAddressIP4(const char* stunServer, unsigned short stunPort, un
 // Returns the number of queued video frames ready for delivery. Only relevant
 // if CAPABILITY_DIRECT_SUBMIT is not set for the video renderer.
 int LiGetPendingVideoFrames(void);
+
+// Returns the number of video frames this client dropped itself since the stream started, because the decode
+// unit queue overflowed or the decoder requested an IDR frame, including the frames dropped while waiting for
+// that IDR frame. These frames show up as gaps in the frame numbers like frames lost on the network.
+uint32_t LiGetClientDroppedVideoFrames(void);
+
+// Returns how often this client reset its video pipeline since the stream started (decode unit queue overflow
+// or an IDR frame requested by the decoder).
+uint32_t LiGetClientVideoResets(void);
+
+// Moonlight Plus: returns whether the host of the current connection offered reference frame invalidation in its
+// answer to the RTSP DESCRIBE request (x-nv-video[0].refPicInvalidation), whatever the decoder of this client can do.
+// GeForce Experience offers it, Sunshine only with an encoder that can do it (its NVENC encoder). Valid once the RTSP
+// handshake is over, so from the setup of the video decoder to its cleanup.
+bool LiHostSupportsReferenceFrameInvalidation(void);
+
+// Session statistics of the video FEC recovery and the video socket
+typedef struct _VIDEO_NETWORK_STATS {
+    // FEC blocks with lost data packets that were recovered from parity, and the data packets recovered
+    uint32_t fecRecoveredBlocks;
+    uint32_t fecRecoveredPackets;
+    // Recoveries whose result failed the sanity checks of the recovered packets, so the frame was lost
+    uint32_t fecRecoveryFailures;
+    // Longest compute time of one recovery, and the number of recoveries that took 8 ms or more. The video
+    // receive thread doesn't read from the socket while it recovers a block.
+    uint32_t fecLongestRecoveryMs;
+    uint32_t fecSlowRecoveries;
+    // The recovered block that used the largest share of its parity packets: the packets it lost (data and
+    // parity) by the time it was recovered, against its parity packets
+    uint32_t fecWorstMissingPackets;
+    uint32_t fecWorstParityPackets;
+    // Receive buffer size of the video socket as requested and as reported by the OS (0 if unknown). Linux
+    // reports twice the usable size, because it includes bookkeeping overhead.
+    int requestedReceiveBufferSize;
+    int reportedReceiveBufferSize;
+} VIDEO_NETWORK_STATS, *PVIDEO_NETWORK_STATS;
+
+// Fills in the session statistics of the video FEC recovery and the video socket
+void LiGetVideoNetworkStats(PVIDEO_NETWORK_STATS stats);
 
 // Returns the number of queued audio frames ready for delivery. Only relevant
 // if CAPABILITY_DIRECT_SUBMIT is not set for the audio renderer. For most uses,
@@ -951,6 +1042,14 @@ bool LiGetHdrMetadata(PSS_HDR_METADATA metadata);
 // call this API instead. Note that this function does not guarantee that the *next* frame will be an IDR
 // frame, just that an IDR frame will arrive soon.
 void LiRequestIdrFrame(void);
+
+// Moonlight Plus: the requests for an IDR frame of the current stream (LiRequestIdrFrame(), which the library also
+// calls itself after a loss) that were sent to the host, and those that were held instead because the IDR frame of
+// an earlier request was still on its way (moonlight-common-c/src/IdrRequestLimit.h). A held request is answered by
+// that IDR frame, or sent once its window has passed without one. slowestAnswerMs is the longest time from a request
+// sent to the IDR frame that answered it, 0 when none was measured. Valid while the control stream exists, so from the
+// setup of the video decoder to its cleanup.
+void LiGetIdrFrameRequestStats(uint32_t* sent, uint32_t* held, uint32_t* slowestAnswerMs);
 
 // This function returns any extended feature flags supported by the host.
 #define LI_FF_PEN_TOUCH_EVENTS        0x01 // LiSendTouchEvent()/LiSendPenEvent() supported

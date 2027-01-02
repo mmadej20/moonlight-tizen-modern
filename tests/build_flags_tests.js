@@ -16,8 +16,8 @@ const cmake = read('CMakeLists.txt');
 const docker = read('Dockerfile');
 const main = read('wasm/main.cpp');
 
-// One setting with -O2 as the default, checked before it reaches the compiler.
-assert(/set\(MOONLIGHT_OPT_LEVEL "-O2" CACHE STRING/.test(cmake), 'the default level is -O2');
+// One setting with -O3 as the default, checked before it reaches the compiler.
+assert(/set\(MOONLIGHT_OPT_LEVEL "-O3" CACHE STRING/.test(cmake), 'the default level is -O3');
 assert(/MOONLIGHT_OPT_LEVEL MATCHES "\^-O\[0-3sz\]\$"/.test(cmake), 'only a real optimization level is accepted');
 
 // Both the compile and the link step use it, and no fixed -Os is left in either.
@@ -33,9 +33,9 @@ assert(/#ifndef MOONLIGHT_OPT_LEVEL_TEXT/.test(main), 'a build without the defin
 assert(/ClLogMessage\("Build optimization: %s\\n", MOONLIGHT_OPT_LEVEL_TEXT\);/.test(main), 'every stream log names the level');
 
 // The Docker build passes the level through and defaults to the same one.
-assert(/ARG OPT_LEVEL=-O2/.test(docker));
+assert(/ARG OPT_LEVEL=-O3/.test(docker));
 const configure = docker.slice(docker.indexOf('RUN cmake'), docker.indexOf('cmake --build build'));
 assert(/-DMOONLIGHT_OPT_LEVEL=\$\{OPT_LEVEL\}/.test(configure), 'the configure step receives the level');
-assert(docker.indexOf('ARG OPT_LEVEL=-O2') < docker.indexOf('RUN cmake'), 'the argument is declared before it is used');
+assert(docker.indexOf('ARG OPT_LEVEL=-O3') < docker.indexOf('RUN cmake'), 'the argument is declared before it is used');
 
 console.log('build flags tests passed');

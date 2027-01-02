@@ -196,7 +196,7 @@ const showApps = extractFunction(index, 'showAppsMode');
 assert(/VolumeControl\.stop\(\);\s*LagWatch\.stop\(\);\s*hideVolumeBar\(\);/.test(showApps), 'leaving the stream gives the keys back');
 assert(/isInGame = true;[\s\S]{0,400}?VolumeControl\.start\(isVolumeBarEnabled\(\)\);\s*LagWatch\.start\(\);/.test(index), 'the stream takes the keys, if the bar is on');
 const messages = read('wasm/platform/messages.js');
-assert(/stopAudioScheduler\(\);\s*\/\/[^\n]*\n\s*VolumeControl\.stop\(\);\s*LagWatch\.stop\(\);\s*hideVolumeBar\(\);/.test(messages), 'the end of the stream gives the keys back at once');
+assert(/StreamMenu\.close\(\);\s*\/\/[^\n]*\n\s*VolumeControl\.stop\(\);\s*LagWatch\.stop\(\);\s*hideVolumeBar\(\);/.test(messages), 'the end of the stream gives the keys back at once');
 assert(/\$\('#volumeBarSwitch'\)\.on\('click', saveVolumeBar\)/.test(index));
 assert(/storeData\('volumeBar', chosenVolumeBar, null\)/.test(index));
 assert(/getData\('volumeBar'[\s\S]*?previousValue\.volumeBar == null \|\| previousValue\.volumeBar == true[\s\S]*?MaterialSwitch\.on\(\)/.test(index), 'on by default');

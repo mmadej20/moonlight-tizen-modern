@@ -56,6 +56,10 @@ class AudioSyncController {
     return std::max(0.0, estimatedEndSeconds_ - nowSeconds);
   }
 
+  double EstimatedEnd() const {
+    return estimatedEndSeconds_;
+  }
+
   void Reset() {
     estimatedEndSeconds_ = 0.0;
     softCorrectionActive_ = false;

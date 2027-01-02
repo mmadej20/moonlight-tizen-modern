@@ -27,19 +27,61 @@ function isRandomMacAddress(macAddress) {
   return (firstOctet & 0x02) !== 0;
 }
 
+function _randomHexNibble() {
+  if (typeof window !== 'undefined' && window.crypto && typeof window.crypto.getRandomValues === 'function') {
+    return cryptoRand(16);
+  }
+  return Math.random() * 16 | 0;
+}
+
 function guuid() {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-    var r = Math.random() * 16 | 0,
-      v = c == 'x' ? r : (r & 0x3 | 0x8);
+    var r = _randomHexNibble();
+    var v = c == 'x' ? r : (r & 0x3 | 0x8);
     return v.toString(16);
   });
 }
 
 function uniqueid() {
-  return 'xxxxxxxxxxxxxxxx'.replace(/[x]/g, function(c) {
-    var r = Math.random() * 16 | 0;
-    return r.toString(16);
+  return 'xxxxxxxxxxxxxxxx'.replace(/[x]/g, function() {
+    return _randomHexNibble().toString(16);
   });
+}
+
+var SERVER_UID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+function isValidServerUid(serverUid) {
+  return typeof serverUid === 'string' &&
+    SERVER_UID_PATTERN.test(serverUid) &&
+    !(serverUid in Object.prototype);
+}
+
+function parseServerMajorVersion(appVersion) {
+  var parsed = parseInt(String(appVersion || '').split('.')[0], 10);
+  return isNaN(parsed) ? 0 : parsed;
+}
+
+function isSafeHostAddress(address) {
+  if (typeof address !== 'string') return false;
+  var trimmed = address.trim();
+  if (!trimmed || trimmed.length > 253) return false;
+  return /^[A-Za-z0-9.:\[\]-]+$/.test(trimmed);
+}
+
+function parseValidPort(value) {
+  var trimmed = String(value || '').trim();
+  if (!/^\d{1,5}$/.test(trimmed)) return 0;
+  var port = parseInt(trimmed, 10);
+  return (port >= 1 && port <= 65535) ? port : 0;
+}
+
+function sanitizeBoxArtDirName(hostname, serverUid) {
+  var raw = String(hostname || serverUid || 'unknown').trim();
+  var cleaned = raw.replace(/[\\/]/g, '_').replace(/\.\.+/g, '_').replace(/[^A-Za-z0-9._ -]/g, '_').trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..' || !/[A-Za-z0-9]/.test(cleaned)) {
+    var fallback = String(serverUid || 'unknown').replace(/[^A-Za-z0-9_-]/g, '_');
+    return (fallback && /[A-Za-z0-9]/.test(fallback)) ? fallback : 'unknown';
+  }
+  return cleaned;
 }
 
 function generateRemoteInputKey() {
@@ -146,10 +188,51 @@ var boxArtDownloads = createRequestLimiter(2);
 // once and kept next to the original (which stays for the preview of the Smart Hub, and for the check of the default art).
 var BOX_ART_THUMBNAIL_WIDTH = 360;
 var BOX_ART_THUMBNAIL_QUALITY = 0.85;
+// Sunshine's default placeholder box art is exactly 680 bytes; skip SHA-256 hashing on all other files
+var SUNSHINE_DEFAULT_BOX_ART_BYTES = 680;
 // One copy is made at a time: decoding a big picture takes room, and tens of them at once take a lot
 var boxArtShrinks = createRequestLimiter(1);
 
-// Resolves with {dataUrl, bytes}: the copy as a JPEG, as the text that the page shows and as the bytes that are stored
+function canCreateBoxArtObjectUrl() {
+  return typeof URL !== 'undefined' && URL !== null && typeof URL.createObjectURL === 'function';
+}
+
+function createBoxArtObjectUrl(data, mimeType) {
+  if (!canCreateBoxArtObjectUrl()) {
+    return null;
+  }
+  try {
+    var blob = (typeof Blob !== 'undefined' && data instanceof Blob)
+      ? data
+      : new Blob([data], { type: mimeType });
+    return URL.createObjectURL(blob);
+  } catch (error) {
+    return null;
+  }
+}
+
+// Tracks box art invalidations (e.g. clearBoxArt) so deferred idle preview jobs never recreate deleted previews
+var boxArtInvalidationEpoch = 0;
+
+function readBlobBytes(blob) {
+  if (blob && typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer().then(function(buffer) {
+      return new Uint8Array(buffer);
+    });
+  }
+  return new Promise(function(resolve, reject) {
+    var reader = new FileReader();
+    reader.onload = function() {
+      resolve(new Uint8Array(reader.result));
+    };
+    reader.onerror = function() {
+      reject(reader.error || new Error('Failed to read thumbnail bytes'));
+    };
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+// Resolves with {url, dataUrl, bytes}: the copy as a JPEG object URL (or data URL fallback) and as the bytes stored
 function shrinkBoxArt(blob) {
   return boxArtShrinks.run(function() {
     var draw = function(source, sourceWidth, sourceHeight) {
@@ -166,13 +249,50 @@ function shrinkBoxArt(blob) {
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.imageSmoothingQuality = 'high';
       context.drawImage(source, 0, 0, canvas.width, canvas.height);
-      var dataUrl = canvas.toDataURL('image/jpeg', BOX_ART_THUMBNAIL_QUALITY);
-      var binary = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
-      var bytes = new Uint8Array(binary.length);
-      for (var i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
+      var encodeWithDataUrl = function() {
+        var dataUrl = canvas.toDataURL('image/jpeg', BOX_ART_THUMBNAIL_QUALITY);
+        var binary = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
+        var bytes = new Uint8Array(binary.length);
+        for (var i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        return { url: createBoxArtObjectUrl(bytes, 'image/jpeg'), dataUrl: dataUrl, bytes: bytes };
+      };
+      if (typeof canvas.toBlob === 'function') {
+        return new Promise(function(resolve, reject) {
+          var fallbackToDataUrl = function() {
+            try {
+              resolve(encodeWithDataUrl());
+            } catch (fallbackError) {
+              reject(fallbackError);
+            }
+          };
+          try {
+            canvas.toBlob(function(jpegBlob) {
+              if (!jpegBlob || jpegBlob.size === 0) {
+                fallbackToDataUrl();
+                return;
+              }
+              readBlobBytes(jpegBlob).then(function(bytes) {
+                var url = createBoxArtObjectUrl(jpegBlob, 'image/jpeg');
+                if (url) {
+                  resolve({ url: url, dataUrl: null, bytes: bytes });
+                  return;
+                }
+                var fallbackReader = new FileReader();
+                fallbackReader.onload = function() {
+                  resolve({ url: null, dataUrl: fallbackReader.result, bytes: bytes });
+                };
+                fallbackReader.onerror = fallbackToDataUrl;
+                fallbackReader.readAsDataURL(jpegBlob);
+              }, fallbackToDataUrl);
+            }, 'image/jpeg', BOX_ART_THUMBNAIL_QUALITY);
+          } catch (toBlobError) {
+            fallbackToDataUrl();
+          }
+        });
       }
-      return {dataUrl: dataUrl, bytes: bytes};
+      return encodeWithDataUrl();
     };
     if (typeof createImageBitmap === 'function') {
       // The picture is decoded off the main thread
@@ -302,11 +422,11 @@ function isPlayStationGamepadId(gamepadId) {
     return false;
   }
   var lower = gamepadId.toLowerCase();
-  if (/xbox|microsoft|nintendo|switch|pro controller|(?:vendor:\s*|vid[_:]|0x|\b)(?:045e|057e)(?:\b|[-_])/.test(lower)) {
-    return false;
-  }
   if (/(?:vendor:\s*|vid[_:]|0x|\b)054c(?:\b|[-_])/.test(lower)) {
     return true;
+  }
+  if (/xbox|x-box|microsoft|8bitdo|nintendo|joy-con|switch|pro controller|(?:vendor:\s*|vid[_:]|0x|\b)(?:045e|057e|2dc8)(?:\b|[-_])/.test(lower)) {
+    return false;
   }
   if (/dualsense|dualshock|playstation|\bps[45]\b|^wireless controller\b/.test(lower)) {
     return true;
@@ -381,7 +501,6 @@ function NvHTTP(address, clientUid, userEnteredAddress = '', macAddress) {
   this.virtualDisplayDriverReady = false;
   this.virtualDisplayHdrCapable = false;
 
-  _self = this;
   console.log('%c[utils.js, NvHTTP]', 'color: gray;', 'NvHTTP Object: \n' + this);
 };
 
@@ -423,7 +542,9 @@ NvHTTP.prototype = {
     if (this.ppkstr == null) {
       // Use HTTP if we have no pinned cert
       return this._openUrlWithTimeout(this._baseUrlHttp + '/serverinfo?' + this._buildUidStr(), this.ppkstr, 5000).then(function(retHttp) {
-        this._parseServerInfo(retHttp);
+        if (!this._parseServerInfo(retHttp)) {
+          return Promise.reject('Failed to parse server info from HTTP');
+        }
       }.bind(this));
     }
     // Paired hosts must use HTTPS with the pinned certificate. Do not fall back to unauthenticated HTTP for server metadata.
@@ -613,48 +734,64 @@ NvHTTP.prototype = {
   },
 
   _parseServerInfo: function(xmlStr) {
-    $xml = this._parseXML(xmlStr);
-    $root = $xml.find('root');
+    var $xml = this._parseXML(xmlStr);
+    var $root = $xml.find('root');
 
     if ($root.attr('status_code') != 200) {
       return false;
     }
 
-    if (this.serverUid != $root.find('uniqueid').text().trim() && this.serverUid != '') {
+    var parsedUid = $root.find('uniqueid').text().trim();
+    if (!isValidServerUid(parsedUid)) {
+      console.warn('%c[utils.js, _parseServerInfo]', 'color: gray;', 'Warning: Rejected invalid server uniqueid.');
+      return false;
+    }
+
+    if (this.serverUid != parsedUid && this.serverUid != '') {
       // If we received a UUID that isn't the one we expected, fail
       return false;
     }
 
-    console.log('%c[utils.js, _parseServerInfo]', 'color: gray;', 'Parsing server info: ', $root);
-
     // Retrieve the hostname and handle name validation
     var serverName = $root.find('hostname').text().trim();
     if (serverName != '') {
-      this.hostname = serverName;
+      this.hostname = serverName.slice(0, 128);
     } else {
       this.hostname = 'UNKNOWN';
     }
 
     // UUID is mandatory to determine which machine is responding
-    this.serverUid = $root.find('uniqueid').text().trim();
+    this.serverUid = parsedUid;
+    console.log('%c[utils.js, _parseServerInfo]', 'color: gray;', 'Parsed server info for ' + this.hostname + ' (' + this.serverUid + ')');
 
     // Retrieve the local IP address and MAC address of the host
-    this.localAddress = $root.find('LocalIP').text().trim();
+    var parsedLocalIp = $root.find('LocalIP').text().trim();
+    if (isSafeHostAddress(parsedLocalIp)) {
+      this.localAddress = parsedLocalIp;
+    } else if (!parsedLocalIp) {
+      this.localAddress = '';
+    }
 
-    // Retrieve the MAC address of the host (required for Wake-on-LAN)
+    // Retrieve the MAC address of the host (required for Wake-on-LAN); ignore all-zero placeholders from HTTP responses
     var macAddr = $root.find('mac').text().trim();
-    if (macAddr) {
+    if (macAddr && macAddr !== '00:00:00:00:00:00') {
       this.macAddress = macAddr;
     }
 
     // This is an extension which is not present in GFE. It is present for Sunshine to be able
     // to support dynamic HTTP WAN ports without requiring the user to manually enter the port.
-    this.externalPort = parseInt($root.find('ExternalPort').text().trim(), 10);
-    this.httpsPort = parseInt($root.find('HttpsPort').text().trim(), 10);
+    var parsedExternalPort = parseValidPort($root.find('ExternalPort').text());
+    if (parsedExternalPort) {
+      this.externalPort = parsedExternalPort;
+    }
+    var parsedHttpsPort = parseValidPort($root.find('HttpsPort').text());
+    if (parsedHttpsPort) {
+      this.httpsPort = parsedHttpsPort;
+    }
 
     // This is not present in newer GFE versions
     var externIP = $root.find('ExternalIP').text().trim();
-    if (externIP) {
+    if (externIP && isSafeHostAddress(externIP)) {
       // Don't overwrite the external IP we found via STUN
       this.externalIP = externIP;
     }
@@ -662,7 +799,7 @@ NvHTTP.prototype = {
     // These are present in all supported GFE versions
     this.paired = $root.find('PairStatus').text().trim() == 1;
     this.appVersion = $root.find('appversion').text().trim();
-    this.serverMajorVersion = parseInt(this.appVersion.substring(0, 1), 10);
+    this.serverMajorVersion = parseServerMajorVersion(this.appVersion);
 
     // This wasn't present on old GFE versions
     this.serverCodecModeSupport = parseInt($root.find('ServerCodecModeSupport').text().trim(), 10);
@@ -779,8 +916,8 @@ NvHTTP.prototype = {
     return sendMessage('openUrl', [
       this._baseUrlHttps + '/applist?' + this._buildUidStr(), this.ppkstr, false, 10000
     ]).then(function(ret) {
-      $xml = this._parseXML(ret);
-      $root = $xml.find('root');
+      var $xml = this._parseXML(ret);
+      var $root = $xml.find('root');
 
       if ($root.attr('status_code') != 200) {
         // TODO: Bubble up an error here
@@ -789,15 +926,24 @@ NvHTTP.prototype = {
       }
 
       var rootElement = $xml.find('root')[0];
-      var appElements = rootElement.getElementsByTagName('App');
+      var appElements = rootElement ? rootElement.getElementsByTagName('App') : [];
       var appList = [];
 
       for (var i = 0, len = appElements.length; i < len; i++) {
+        var idNode = appElements[i].getElementsByTagName('ID')[0];
+        var titleNode = appElements[i].getElementsByTagName('AppTitle')[0];
+        var idText = idNode && idNode.textContent ? idNode.textContent.trim() : '';
+        var parsedId = /^-?\d+$/.test(idText) ? parseInt(idText, 10) : NaN;
+        var parsedTitle = titleNode && titleNode.textContent ? titleNode.textContent.trim() : '';
+        if (!titleNode || !Number.isSafeInteger(parsedId)) {
+          console.warn('%c[utils.js, getAppListWithCacheFlush]', 'color: gray;', 'Warning: Skipping malformed app list entry at index ' + i);
+          continue;
+        }
         var uuidNode = appElements[i].getElementsByTagName('UUID')[0];
         var uuid = uuidNode && uuidNode.textContent ? uuidNode.textContent.trim() : '';
         var entry = {
-          id: parseInt(appElements[i].getElementsByTagName('ID')[0].textContent.trim(), 10),
-          title: appElements[i].getElementsByTagName('AppTitle')[0].textContent.trim(),
+          id: parsedId,
+          title: parsedTitle,
         };
         if (uuid) {
           entry.uuid = uuid;
@@ -824,9 +970,14 @@ NvHTTP.prototype = {
     return this.getAppListWithCacheFlush();
   },
 
+  getBoxArtDirName: function() {
+    return sanitizeBoxArtDirName(this.hostname, this.serverUid);
+  },
+
   getPreviewImageFileName: function(appId) {
     var owner = String(this.serverUid || this.hostname || 'unknown')
-      .replace(/[^A-Za-z0-9._-]/g, '_');
+      .replace(/[^A-Za-z0-9._-]/g, '_')
+      .replace(/\.\.+/g, '_');
     return 'preview-' + owner + '-' + appId + '.jpg';
   },
 
@@ -836,19 +987,39 @@ NvHTTP.prototype = {
   getBoxArt: function(appId, isSmartHubSupported, isStale) {
     boxArtStats.requested += 1;
     return new Promise(function(resolve, reject) {
-      var boxArtDir = 'wgt-private/' + this.hostname;
+      var boxArtDir = 'wgt-private/' + this.getBoxArtDirName();
       var boxArtFileName = 'boxart-' + appId + '.png';
       var self = this;
       var previewFileName = this.getPreviewImageFileName(appId);
       var thumbnailFileName = 'boxart-' + appId + '-thumb.jpg';
 
       var queuePreview = function(dataUrl, source) {
-        var previewPromise = self.generatePreviewImage(dataUrl, appId).then(function(previewDataUrl) {
-          if (previewDataUrl) self.savePreviewImage(appId, previewDataUrl);
-        }, function(error) {
-          console.warn('%c[utils.js, getBoxArt]', 'color: gray;',
-            'Warning: Failed to generate Smart Hub Preview box art from ' + source +
-            ' for app ID ' + appId + ': ' + error);
+        var scheduledEpoch = boxArtInvalidationEpoch;
+        var previewPromise = new Promise(function(resolvePreview) {
+          var run = function() {
+            if (scheduledEpoch !== boxArtInvalidationEpoch) {
+              resolvePreview();
+              return;
+            }
+            self.generatePreviewImage(dataUrl, appId).then(function(previewDataUrl) {
+              if (previewDataUrl && scheduledEpoch === boxArtInvalidationEpoch) {
+                self.savePreviewImage(appId, previewDataUrl);
+              }
+              resolvePreview();
+            }, function(error) {
+              console.warn('%c[utils.js, getBoxArt]', 'color: gray;',
+                'Warning: Failed to generate Smart Hub Preview box art from ' + source +
+                ' for app ID ' + appId + ': ' + error);
+              resolvePreview();
+            });
+          };
+          if (typeof requestIdleCallback === 'function') {
+            requestIdleCallback(run, { timeout: 2000 });
+          } else if (typeof setTimeout === 'function') {
+            setTimeout(run, 0);
+          } else {
+            run();
+          }
         });
         if (!window.previewPromises) window.previewPromises = [];
         window.previewPromises.push(previewPromise);
@@ -888,10 +1059,20 @@ NvHTTP.prototype = {
               console.warn('%c[utils.js, getBoxArt]', 'color: gray;', 'Warning: Failed to store the smaller box art for app ID ' + appId + ': ' + error.message);
             }
           }
-          resolve(thumbnail.dataUrl);
+          resolve(thumbnail.url || thumbnail.dataUrl);
         }, function(error) {
           console.warn('%c[utils.js, getBoxArt]', 'color: gray;', 'Warning: Failed to make a smaller box art for app ID ' + appId + ', using the original: ' + (error && error.message));
-          resolve(originalDataUrl);
+          var fallbackUrl = createBoxArtObjectUrl(originalBlob, 'image/png');
+          if (fallbackUrl) {
+            resolve(fallbackUrl);
+          } else if (originalDataUrl) {
+            resolve(originalDataUrl);
+          } else {
+            var reader = new FileReader();
+            reader.onload = function() { resolve(reader.result); };
+            reader.onerror = function() { reject(reader.error || new Error('Failed to decode box art')); };
+            reader.readAsDataURL(new Blob([originalBlob], { type: 'image/png' }));
+          }
         });
       };
 
@@ -914,19 +1095,23 @@ NvHTTP.prototype = {
           stats.downloadMsTotal += took;
           stats.downloadMsMax = Math.max(stats.downloadMsMax, took);
           var blob = new Blob([boxArtBuffer], { type: 'image/png' });
+          console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning network-fetched box art: ', appId);
+          try {
+            tizen.filesystem.createDirectory(boxArtDir, true);
+            var fileHandleWrite = tizen.filesystem.openFile(boxArtDir + '/' + boxArtFileName, 'w');
+            fileHandleWrite.writeData(boxArtBuffer);
+            fileHandleWrite.close();
+            console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Saved original PNG box art: ' + boxArtFileName);
+          } catch (error) {
+            console.error('%c[utils.js, getBoxArt]', 'color: gray;', 'Error: Failed to cache original box art in ' + boxArtDir + ' for app ID ' + appId + ': ' + error.message);
+          }
+          if (!isSmartHubSupported && canCreateBoxArtObjectUrl()) {
+            deliver(blob, null, false);
+            return;
+          }
           var reader = new FileReader();
           reader.onload = function() {
             var dataUrl = reader.result;
-            console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning network-fetched box art: ', appId);
-            try {
-              tizen.filesystem.createDirectory(boxArtDir, true);
-              var fileHandleWrite = tizen.filesystem.openFile(boxArtDir + '/' + boxArtFileName, 'w');
-              fileHandleWrite.writeData(boxArtBuffer);
-              fileHandleWrite.close();
-              console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Saved original PNG box art: ' + boxArtFileName);
-            } catch (error) {
-              console.error('%c[utils.js, getBoxArt]', 'color: gray;', 'Error: Failed to cache original box art in ' + boxArtDir + ' for app ID ' + appId + ': ' + error.message);
-            }
             if (isSmartHubSupported) queuePreview(dataUrl, 'network');
             deliver(blob, dataUrl, false);
           };
@@ -946,21 +1131,26 @@ NvHTTP.prototype = {
       };
 
       var processCachedBoxArt = function(fileContentInBlob) {
-        var reader = new FileReader();
-        reader.onload = function() {
-          var dataUrl = reader.result;
-          boxArtStats.cached += 1;
-          console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning storage-cached box art: ', appId);
-          if (!isSmartHubSupported) {
-            deliver(fileContentInBlob, dataUrl, true);
-            return;
-          }
-
+        boxArtStats.cached += 1;
+        console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning storage-cached box art: ', appId);
+        var needsPreview = false;
+        if (isSmartHubSupported) {
           try {
             var previewFileHandle = tizen.filesystem.openFile('documents/' + previewFileName, 'r');
             previewFileHandle.close();
             console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Smart Hub Preview box art file already cached: ' + previewFileName);
           } catch (previewReadError) {
+            needsPreview = true;
+          }
+        }
+        if (!needsPreview && canCreateBoxArtObjectUrl()) {
+          deliver(fileContentInBlob, null, true);
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function() {
+          var dataUrl = reader.result;
+          if (needsPreview) {
             queuePreview(dataUrl, 'storage');
           }
           deliver(fileContentInBlob, dataUrl, true);
@@ -982,7 +1172,9 @@ NvHTTP.prototype = {
           }
 
           var sunshineDefaultBoxArtHash = 'd9164ebd069b5f735eb8efc557801778498da37f572ef70e3d35604739e6c613';
-          if (window.crypto && window.crypto.subtle && window.crypto.subtle.digest) {
+          // Sunshine's default placeholder is exactly 680 bytes; skip SHA-256 hashing on real cover art
+          if (fileContentInBlob.size === SUNSHINE_DEFAULT_BOX_ART_BYTES &&
+              window.crypto && window.crypto.subtle && window.crypto.subtle.digest) {
             var hashReader = new FileReader();
             hashReader.onload = function() {
               window.crypto.subtle.digest('SHA-256', hashReader.result).then(function(hashBuffer) {
@@ -999,6 +1191,11 @@ NvHTTP.prototype = {
                   tizen.filesystem.deleteFile(boxArtDir + '/' + boxArtFileName);
                 } catch (deleteError) {
                   console.warn('%c[utils.js, getBoxArt]', 'color: gray;', 'Warning: Failed to delete cached default box art: ' + deleteError.message);
+                }
+                try {
+                  tizen.filesystem.deleteFile(boxArtDir + '/' + thumbnailFileName);
+                } catch (deleteThumbError) {
+                  console.warn('%c[utils.js, getBoxArt]', 'color: gray;', 'Warning: Failed to delete cached default thumbnail: ' + deleteThumbError.message);
                 }
                 try {
                   tizen.filesystem.deleteFile('documents/' + previewFileName);
@@ -1027,6 +1224,13 @@ NvHTTP.prototype = {
       // The smaller copy is enough, unless the preview of the Smart Hub is missing and has to be made from the original
       var thumbnailBlob = readThumbnail();
       if (thumbnailBlob && (!isSmartHubSupported || hasPreview())) {
+        var thumbnailUrl = createBoxArtObjectUrl(thumbnailBlob, 'image/jpeg');
+        if (thumbnailUrl) {
+          boxArtStats.cached += 1;
+          console.log('%c[utils.js, getBoxArt]', 'color: gray;', 'Returning storage-cached smaller box art: ', appId);
+          resolve(thumbnailUrl);
+          return;
+        }
         var thumbnailReader = new FileReader();
         thumbnailReader.onload = function() {
           boxArtStats.cached += 1;
@@ -1046,8 +1250,9 @@ NvHTTP.prototype = {
   // Clears cached box art and preview images from local storage.
   // Removes the private box art directory and preview files from the public documents directory.
   clearBoxArt: function() {
+    boxArtInvalidationEpoch += 1;
     return new Promise(function(resolve, reject) {
-      var boxArtDir = 'wgt-private/' + this.hostname; // Private storage directory for original box art
+      var boxArtDir = 'wgt-private/' + this.getBoxArtDirName(); // Private storage directory for original box art
       var previewBoxArtDir = 'documents'; // Public storage directory so the background service can read it
       var previewFilePrefix = this.getPreviewImageFileName('').replace(/\.jpg$/, '');
 
@@ -1436,7 +1641,11 @@ NvHTTP.prototype = {
         return challengeRequest.then(function(ret) {
           ensureCurrent();
           var xml = this._parseXML(ret);
-          if (xml.find('paired').html() != '1') {
+          var pairedNode = xml.find('paired');
+          var pairedValue = pairedNode && typeof pairedNode.text === 'function'
+            ? String(pairedNode.text()).trim()
+            : (pairedNode && typeof pairedNode.html === 'function' ? String(pairedNode.html()).trim() : '');
+          if (pairedValue !== '1') {
             throw new Error('Host rejected pairing');
           }
           this.ppkstr = ppkstr;

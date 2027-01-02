@@ -23,6 +23,12 @@ void RtpvInitializeQueue(PRTP_VIDEO_QUEUE queue) {
 
     queue->currentFrameNumber = 1;
     queue->multiFecCapable = APP_VERSION_AT_LEAST(7, 1, 431);
+
+    // Moonlight Plus: what a video packet carries on the network besides the RTP packet that the queue sees, for the
+    // arrival rate at IP level: the IP header without options (20 bytes for IPv4, 40 for IPv6), the UDP header and,
+    // with video encryption, the header of the encrypted packet (the ciphertext is as long as the RTP packet)
+    queue->packetOverheadBytes = (RemoteAddr.ss_family == AF_INET6 ? 40 : 20) + 8 +
+        ((EncryptionFeaturesEnabled & SS_ENC_VIDEO) ? (uint32_t)sizeof(ENC_VIDEO_HEADER) : 0);
 }
 
 static void purgeListEntries(PRTPV_QUEUE_LIST list) {
@@ -124,9 +130,18 @@ static bool queuePacket(PRTP_VIDEO_QUEUE queue, PRTPV_QUEUE_ENTRY newEntry, PRTP
     // it's possible that we hit the OOS path earlier which doesn't update the
     // next contiguous sequence number. If that happens, we need to use the slow
     // path for this entire frame to avoid possibly mishandling a duplicate packet.
+    //
+    // Moonlight Plus: after a gap, only a packet that isn't newer than every other
+    // one of its block goes through the loop (see the second branch).
     if (queue->useFastQueuePath && packet->sequenceNumber == queue->nextContiguousSequenceNumber) {
         queue->nextContiguousSequenceNumber = U16(packet->sequenceNumber + 1);
         outOfSequence = false;
+    }
+    else if (!isFecRecovery && queue->pendingFecBlockList.count != 0 &&
+             isBefore16(queue->receivedHighestSequenceNumber, packet->sequenceNumber)) {
+        // This packet is newer than every other one of the block, so it is neither a duplicate nor out of order
+        outOfSequence = false;
+        queue->useFastQueuePath = false;
     }
     else {
         outOfSequence = false;
@@ -211,10 +226,13 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
         // based on the packets we've received (or not) so far. If the number of missing shards exceeds the total
         // needed shards, there is no hope of recovering the data. The only way we could recover this frame is by
         // receiving OOS data, which is unlikely because we've not seen any recently from this host.
+        //
+        // Like upstream moonlight-common-c, this prediction only runs with reference frame invalidation. Without
+        // it, the early report can only put the depacketizer into an IDR wait without requesting anything. If the
+        // prediction is wrong and the frame completes from late packets, every following frame is then dropped
+        // until the consecutive drop limit requests an IDR, which froze the picture for ~2 s at 60 FPS.
         // NB: We use totalPackets - neededPackets instead of just bufferParityPackets here because we require
-        // one extra parity shard for recovery if we're in FEC validation mode. Speculative loss reporting only
-        // helps when the decoder can recover using RFI. Without RFI, a late packet would unnecessarily discard
-        // reference state and force an IDR recovery.
+        // one extra parity shard for recovery if we're in FEC validation mode.
         const unsigned int recoverablePackets = totalPackets - neededPackets;
         const bool rfiEnabled = isReferenceFrameInvalidationEnabled();
         if (shouldUseSpeculativeRfi(queue->reportedLostFrame,
@@ -225,7 +243,8 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
             notifyFrameLost(queue->currentFrameNumber, true);
             queue->reportedLostFrame = true;
         }
-        else if (!queue->reportedLostFrame &&
+        else if (rfiEnabled &&
+                 !queue->reportedLostFrame &&
                  !queue->receivedOosData &&
                  queue->missingPackets <= recoverablePackets) {
             // Assert that there are enough remaining packets to possibly recover this frame.
@@ -266,6 +285,12 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
     }
 
     reed_solomon* rs = NULL;
+    // Time the recovery, since it runs on the receive thread and no packets are read from the socket meanwhile
+    uint64_t recoveryStartMs = PltGetMillis();
+    uint32_t recoveryMs = 0;
+    uint32_t statMissingDataPackets = 0;
+    uint32_t statLostPackets = 0;
+    bool statRecoveryAttempted = false;
     unsigned char** packets = calloc(totalPackets, sizeof(unsigned char*));
     unsigned char* marks = calloc(totalPackets, sizeof(unsigned char));
     if (packets == NULL || marks == NULL) {
@@ -288,6 +313,22 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
     int receiveSize = StreamConfig.packetSize + MAX_RTP_HEADER_SIZE;
     int packetBufferSize = receiveSize + sizeof(RTPV_QUEUE_ENTRY);
 
+    // Moonlight Plus: the host can send smaller packets than we asked for (Sunshine's packetsize limit). It sends every
+    // shard of a block at its own size (the last data shard zero-padded, the parity shards as long), so recover over the
+    // longest packet of the block, not over our packet size, or each recovered packet gets our size and the zeros
+    // behind it land in the middle of the frame
+    int blockReceiveSize = 0;
+    PRTPV_QUEUE_ENTRY entry = queue->pendingFecBlockList.head;
+    while (entry != NULL) {
+        if (entry->length > blockReceiveSize) {
+            blockReceiveSize = entry->length;
+        }
+        entry = entry->next;
+    }
+    if (blockReceiveSize > receiveSize) {
+        blockReceiveSize = receiveSize;
+    }
+
 #ifdef FEC_VALIDATION_MODE
     // Choose a packet to drop
     unsigned int dropIndex = rand() % queue->bufferDataPackets;
@@ -295,7 +336,7 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
     int droppedRtpPacketLength = 0;
 #endif
 
-    PRTPV_QUEUE_ENTRY entry = queue->pendingFecBlockList.head;
+    entry = queue->pendingFecBlockList.head;
     while (entry != NULL) {
         unsigned int index = U16(entry->packet->sequenceNumber - queue->bufferLowestSequenceNumber);
 
@@ -318,8 +359,8 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
         marks[index] = 0;
         
         //Set padding to zero
-        if (entry->length < receiveSize) {
-            memset(&packets[index][entry->length], 0, receiveSize - entry->length);
+        if (entry->length < blockReceiveSize) {
+            memset(&packets[index][entry->length], 0, blockReceiveSize - entry->length);
         }
 
         entry = entry->next;
@@ -336,11 +377,18 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
         }
     }
     
-    ret = reed_solomon_reconstruct(rs, packets, marks, totalPackets, receiveSize);
+    ret = reed_solomon_reconstruct(rs, packets, marks, totalPackets, blockReceiveSize);
     
     // We should always provide enough parity to recover the missing data successfully.
     // If this fails, something is probably wrong with our FEC state.
     LC_ASSERT(ret == 0);
+
+    // Note the recovery for the session statistics of the performance overlay, which are recorded below with the
+    // final result. The packets lost so far (data and parity) are the parity headroom this block used up.
+    recoveryMs = (uint32_t)(PltGetMillis() - recoveryStartMs);
+    statMissingDataPackets = queue->bufferDataPackets - queue->receivedDataPackets;
+    statLostPackets = queue->missingPackets;
+    statRecoveryAttempted = true;
 
     if (queue->bufferDataPackets != queue->receivedDataPackets) {
 #ifdef FEC_VERBOSE
@@ -370,6 +418,10 @@ cleanup_packets:
                     dataOffset += 4; // 2 additional fields
                 }
 
+                if (blockReceiveSize < dataOffset + (int)sizeof(NV_VIDEO_PACKET)) {
+                    PACKET_RECOVERY_FAILURE();
+                }
+
                 PNV_VIDEO_PACKET nvPacket = (PNV_VIDEO_PACKET)(((char*)rtpPacket) + dataOffset);
                 nvPacket->frameIndex = queue->currentFrameNumber;
                 nvPacket->multiFecBlocks =
@@ -381,7 +433,7 @@ cleanup_packets:
                     // Check the packet contents if this was our known drop
                     PNV_VIDEO_PACKET droppedNvPacket = (PNV_VIDEO_PACKET)(((char*)droppedRtpPacket) + dataOffset);
                     int droppedDataLength = droppedRtpPacketLength - dataOffset - sizeof(*nvPacket);
-                    int recoveredDataLength = StreamConfig.packetSize - sizeof(*nvPacket);
+                    int recoveredDataLength = blockReceiveSize - dataOffset - sizeof(*nvPacket);
                     int j;
                     int recoveryErrors = 0;
 
@@ -451,10 +503,39 @@ cleanup_packets:
                 // it may be a legitimate part of the H.264 bytestream.
 
                 LC_ASSERT(isBefore16(rtpPacket->sequenceNumber, queue->bufferFirstParitySequenceNumber));
-                queuePacket(queue, queueEntry, rtpPacket, StreamConfig.packetSize + dataOffset, false, true);
+                // blockReceiveSize already spans the full recovered shard starting from byte 0 of RTP_PACKET
+                queuePacket(queue, queueEntry, rtpPacket, blockReceiveSize, false, true);
             } else if (packets[i] != NULL) {
                 free(packets[i]);
             }
+        }
+    }
+
+    // Record the recovery once per FEC block with its final result. A recovered packet that failed the sanity
+    // checks above (PACKET_RECOVERY_FAILURE) makes it a failure; the block then stays pending and may run the
+    // recovery again with later parity packets, which must not count it twice.
+    if (statRecoveryAttempted && !queue->statBlockRecorded) {
+        queue->statBlockRecorded = true;
+        if (ret == 0) {
+            queue->statRecoveredBlocks++;
+            queue->statRecoveredPackets += statMissingDataPackets;
+            if (recoveryMs > queue->statLongestRecoveryMs) {
+                queue->statLongestRecoveryMs = recoveryMs;
+            }
+            if (recoveryMs >= 8) {
+                queue->statSlowRecoveries++;
+            }
+            // Keep the block that used the largest share of its parity packets, which shows how close the link
+            // came to losing a frame
+            if (queue->bufferParityPackets != 0 &&
+                    (queue->statWorstParityPackets == 0 ||
+                     (uint64_t)statLostPackets * queue->statWorstParityPackets > (uint64_t)queue->statWorstMissingPackets * queue->bufferParityPackets)) {
+                queue->statWorstMissingPackets = statLostPackets;
+                queue->statWorstParityPackets = queue->bufferParityPackets;
+            }
+        }
+        else {
+            queue->statRecoveryFailures++;
         }
     }
 
@@ -506,8 +587,8 @@ static void stageCompleteFecBlock(PRTP_VIDEO_QUEUE queue) {
                 // and use the first packet's receive time for all packets. This ends up
                 // actually being better for the measurements that the depacketizer does,
                 // since it properly handles out of order packets.
-                LC_ASSERT(queue->bufferFirstRecvTimeMs != 0);
-                entry->receiveTimeMs = queue->bufferFirstRecvTimeMs;
+                LC_ASSERT(queue->bufferFirstRecvTimeUs != 0);
+                entry->receiveTimeUs = queue->bufferFirstRecvTimeUs;
 
                 // Move this packet to the completed FEC block list
                 insertEntryIntoList(&queue->completedFecBlockList, entry);
@@ -531,12 +612,37 @@ static void stageCompleteFecBlock(PRTP_VIDEO_QUEUE queue) {
     }
 }
 
+// Moonlight Plus: add the FEC block that just completed to the arrival figures of its frame, for the rate at which
+// frames arrive in the statistics of the app (arrivalTimeUs and arrivalBytes of DECODE_UNIT): the time from the first
+// packet of the block to the packet that completed it (endUs, read before reconstructFrame() so that a recovery by FEC
+// doesn't count as time of arrival), and the bytes of the packets that arrived after the first one, at IP level. A
+// block that arrived complete is done at its last data packet, so its parity packets don't count (a later one of a
+// frame or block that is complete is rejected unseen). A block that needed parity packets to replace missing data
+// packets counts up to the parity packet that completed it: the parity packets come right after the data packets, and
+// the slot of a missing packet counts as time without bytes, so such a block reads as much too low as packets were
+// missing (e.g. 1 of 200), rather than leaving the frames out when the Wi-Fi loses packets. A block of a single packet
+// adds nothing (no time between two packets). RtpvAddPacket() reads the clock once more per block of more than one
+// packet, at the packet that can complete it (again at a later packet if the recovery fails), as it does at the first
+// packet of the block; this changes nothing else in the queue.
+static void addFecBlockArrival(PRTP_VIDEO_QUEUE queue, uint64_t endUs) {
+    if (queue->receivedDataPackets + queue->receivedParityPackets > 1) {
+        if (endUs > queue->bufferFirstRecvTimeUs) {
+            queue->frameArrivalTimeUs += (uint32_t)(endUs - queue->bufferFirstRecvTimeUs);
+        }
+        queue->frameArrivalBytes += queue->blockArrivalBytes;
+    }
+}
+
 static void submitCompletedFrame(PRTP_VIDEO_QUEUE queue) {
     while (queue->completedFecBlockList.count > 0) {
         PRTPV_QUEUE_ENTRY entry = queue->completedFecBlockList.head;
 
         // Parity packets should have been removed by stageCompleteFecBlock()
         LC_ASSERT(!entry->isParity);
+
+        // Moonlight Plus: hand the arrival figures of the frame over with each of its packets
+        entry->frameArrivalTimeUs = queue->frameArrivalTimeUs;
+        entry->frameArrivalBytes = queue->frameArrivalBytes;
 
         // Submit this packet for decoding. It will own freeing the entry now.
         removeEntryFromList(&queue->completedFecBlockList, entry);
@@ -624,11 +730,13 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
                     // Notify the host of the loss of this frame
                     if (!queue->reportedLostFrame) {
                         notifyFrameLost(queue->currentFrameNumber, false);
-                        queue->reportedLostFrame = true;
                     }
 
+                    // NB: We reset reportedLostFrame here because we don't want to suppress
+                    // the reporting of the _next_ frame if it's lost.
                     queue->currentFrameNumber++;
                     queue->multiFecCurrentBlockNumber = 0;
+                    queue->reportedLostFrame = false;
                     return RTPF_RET_REJECTED;
                 }
             }
@@ -659,13 +767,16 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
 
             // Notify the host of the loss of this frame
             if (!queue->reportedLostFrame) {
-                notifyFrameLost(queue->currentFrameNumber, false);
-                queue->reportedLostFrame = true;
+                notifyFrameLost(nvPacket->frameIndex, false);
             }
 
             // We dropped a block of this frame, so we must skip to the next one.
+            //
+            // NB: We reset reportedLostFrame here because we don't want to suppress
+            // the reporting of the _next_ frame if it's lost.
             queue->currentFrameNumber = nvPacket->frameIndex + 1;
             queue->multiFecCurrentBlockNumber = 0;
+            queue->reportedLostFrame = false;
             return RTPF_RET_REJECTED;
         }
 
@@ -699,7 +810,7 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
         // being able to reconstruct a full frame from it.
         connectionSawFrame(queue->currentFrameNumber);
         
-        queue->bufferFirstRecvTimeMs = PltGetMillis();
+        queue->bufferFirstRecvTimeUs = PltGetMicroseconds();
         queue->bufferLowestSequenceNumber = U16(packet->sequenceNumber - fecIndex);
         queue->nextContiguousSequenceNumber = queue->bufferLowestSequenceNumber;
         queue->receivedDataPackets = 0;
@@ -708,6 +819,7 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
         queue->missingPackets = 0;
         queue->useFastQueuePath = true;
         queue->reportedLostFrame = false;
+        queue->statBlockRecorded = false;
         queue->bufferDataPackets = (nvPacket->fecInfo & 0xFFC00000) >> 22;
         queue->fecPercentage = (nvPacket->fecInfo & 0xFF0) >> 4;
         queue->bufferParityPackets = (queue->bufferDataPackets * queue->fecPercentage + 99) / 100;
@@ -715,6 +827,13 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
         queue->bufferHighestSequenceNumber = U16(queue->bufferFirstParitySequenceNumber + queue->bufferParityPackets - 1);
         queue->multiFecCurrentBlockNumber = fecCurrentBlockNumber;
         queue->multiFecLastBlockNumber = (nvPacket->multiFecBlocks >> 6) & 0x3;
+
+        // Moonlight Plus: the arrival figures start again with each FEC block, and those of the frame with its first
+        queue->blockArrivalBytes = 0;
+        if (fecCurrentBlockNumber == 0) {
+            queue->frameArrivalTimeUs = 0;
+            queue->frameArrivalBytes = 0;
+        }
     }
 
     // Reject packets above our FEC queue valid sequence number range
@@ -771,10 +890,25 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
             queue->receivedParityPackets++;
             LC_ASSERT(queue->receivedParityPackets <= queue->bufferParityPackets);
         }
+
+        // Moonlight Plus: the bytes at IP level of the packets that arrived after the first one of the block, and the
+        // time of a packet that can complete the block, read before reconstructFrame() so that a recovery by FEC
+        // doesn't count as time of arrival (a block that arrived complete is done at its last data packet, so its
+        // parity packets never get here)
+        uint64_t arrivalEndUs = 0;
+        if (queue->receivedDataPackets + queue->receivedParityPackets > 1) {
+            queue->blockArrivalBytes += (uint32_t)length + queue->packetOverheadBytes;
+            if (queue->receivedDataPackets + queue->receivedParityPackets >= queue->bufferDataPackets) {
+                arrivalEndUs = PltGetMicroseconds();
+            }
+        }
         
         // Try to submit this frame. If we haven't received enough packets,
         // this will fail and we'll keep waiting.
         if (reconstructFrame(queue) == 0) {
+            // Moonlight Plus: count how fast the packets of the block arrived
+            addFecBlockArrival(queue, arrivalEndUs);
+
             // Stage the complete FEC block for use once reassembly is complete
             stageCompleteFecBlock(queue);
             

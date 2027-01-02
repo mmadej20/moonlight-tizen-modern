@@ -124,6 +124,11 @@ bool isReferenceFrameInvalidationEnabled(void) {
     return ReferenceFrameInvalidationSupported && isReferenceFrameInvalidationSupportedByDecoder();
 }
 
+// Moonlight Plus: what the host offered, for the report of the session (see Limelight.h)
+bool LiHostSupportsReferenceFrameInvalidation(void) {
+    return ReferenceFrameInvalidationSupported;
+}
+
 void LiInitializeStreamConfiguration(PSTREAM_CONFIGURATION streamConfig) {
     memset(streamConfig, 0, sizeof(*streamConfig));
 }
@@ -146,6 +151,10 @@ void LiInitializeServerInformation(PSERVER_INFORMATION serverInfo) {
 
 uint64_t LiGetMillis(void) {
     return PltGetMillis();
+}
+
+uint64_t LiGetMicroseconds(void) {
+    return PltGetMicroseconds();
 }
 
 uint32_t LiGetHostFeatureFlags(void) {

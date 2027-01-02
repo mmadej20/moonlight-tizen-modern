@@ -56,6 +56,35 @@ var isGamepadActive = false; // Flag indicating whether the gamepad input is act
 var isClickPrevented = false; // Flag indicating whether the click event should be prevented, initial value is false
 var pageHiddenTimestamp = 0; // Flag indicating the timestamp calculated since the page was hidden, initial value is 0
 var wasStreamStoppedInBackground = false; // Flag indicating whether streaming was stopped while the page was hidden, initial value is false
+var STREAM_RETRY_DELAY_MS = 1500;
+var HOST_START_HOLD_MS = 11000;
+var THREAD_POOL_SIZE = 20;
+var THREAD_POOL_PARALLEL_LOADS = 3;
+var THREAD_POOL_WAIT_TIMEOUT_MS = 5000;
+var THREAD_POOL_LOGGED_WAIT_MS = 50;
+var CODEC_MODES_REFRESH_TIMEOUT_MS = 1500;
+var threadPoolFill = null;
+var streamLaunchId = 0;
+var streamLaunchHost = null;
+var streamLaunchAppId = null;
+var streamLaunchAppTitle = '';
+var streamLaunchAnsweredAt = 0;
+var streamControlConnected = false;
+var streamRetried = {};
+var streamRetryTimer = null;
+var streamLaunchPending = false;
+var hostStartHeldUntil = {};
+var tvScreenSaverEnabled = null;
+var tvScreenSaverRequestId = 0;
+var nativeStreamStartSent = false;
+var pendingStreamRestart = null;
+var settingsRestartTimer = null;
+var SETTINGS_RESTART_DELAY_MS = 500;
+var launchCancelTimer = null;
+var launchCancelArmed = false;
+var streamMenuSubpanel = null;
+var pendingReconnectBitrateMbps = null;
+var reconnectBitrateNote = '';
 var resFpsWarning = false; // Flag indicating whether the video resolution and frame rate warning message has shown, initial value is false
 var bitrateWarning = false; // Flag indicating whether the video bitrate warning message has shown, initial value is false
 var audioWarning = false; // Flag indicating whether the audio configuration warning message has shown, initial value is false
@@ -129,7 +158,7 @@ function attachListeners() {
     const nativeEvent = event.originalEvent || event;
     logDiagnostic('Add Host text field: ' + event.type + ' trusted=' + nativeEvent.isTrusted + ' readOnly=' + this.readOnly);
   });
-  $('#sortAppsListSwitch').on('click', saveSortAppsList);
+  $('.sortAppsListMenu li').on('click', saveSortAppsList);
   $('#optimizeGamesSwitch').on('click', saveOptimizeGames);
   $('#quitAppAfterSwitch').on('click', saveQuitAppAfter);
   $('#removeAllHostsBtn').on('click', deleteAllHostsDialog);
@@ -139,25 +168,54 @@ function attachListeners() {
   $('#flipXYfaceButtonsSwitch').on('click', saveFlipXYfaceButtons);
   $('#psEmulationSwitch').on('click', savePsEmulation);
   $('#gcPersistSwitch').on('click', saveGcPersist);
+  $('.controllerTypeMenu li').on('click', saveControllerType);
+  $('#buttonMappingBtn').on('click', function() {
+    if (typeof ButtonMapping !== 'undefined') {
+      ButtonMapping.open();
+    }
+  });
+  $('#inputTestBtn').on('click', function() {
+    if (typeof InputTest !== 'undefined') {
+      InputTest.open();
+    }
+  });
+  $('#buttonCalibrationContinue').on('click', function() {
+    if (typeof ButtonMapping !== 'undefined') {
+      ButtonMapping.accept();
+    }
+  });
+  $('#buttonCalibrationCancel').on('click', function() {
+    if (typeof ButtonMapping !== 'undefined') {
+      ButtonMapping.back();
+    }
+  });
+  initStreamMenuListeners();
+  window.addEventListener('keydown', handleStreamTextKeyCapture, true);
   $('.audioBackendMenu li').on('click', saveAudioBackend);
   $('.audioConfigMenu li').on('click', saveAudioConfiguration);
+  $('.surroundQualityMenu li').on('click', saveSurroundQuality);
   $('#audioSyncSwitch').on('click', saveAudioSync);
   $('#jitterSlider').on('input', saveAudioJitter);
+  $('#audioClockSyncSwitch').on('click', saveAudioClockSync);
   $('#playHostAudioSwitch').on('click', savePlayHostAudio);
   $('#decryptHostAudioSwitch').on('click', saveDecryptHostAudio);
   $('#volumeBarSwitch').on('click', saveVolumeBar);
   $('#continuousAudioSwitch').on('click', saveContinuousAudio);
+  $('#audioQosSwitch').on('click', saveAudioQos);
   $('.videoCodecMenu li').on('click', saveVideoCodec);
   $('#hdrModeSwitch').on('click', saveHdrMode);
+  $('#hdrMetadataSwitch').on('click', saveHdrMetadata);
   $('#sdr10BitSwitch').on('click', saveSdr10Bit);
   $('#fullRangeSwitch').on('click', saveFullRange);
   $('#gameModeSwitch').on('click', saveGameMode);
   $('.virtualDisplayMenu li').on('click', saveVirtualDisplay);
   $('.scaleFactorMenu li').on('click', saveScaleFactor);
+  $('#videoQosSwitch').on('click', saveVideoQos);
   $('#unlockAllFpsSwitch').on('click', saveUnlockAllFps);
   $('#optimizeBitrateSwitch').on('click', saveOptimizeBitrate);
   $('#disableWarningsSwitch').on('click', saveDisableWarnings);
   $('#performanceStatsSwitch').on('click', savePerformanceStats);
+  $('.statsPositionMenu li').on('click', saveStatsPosition);
   $('#speculativeRfiSwitch').on('click', saveSpeculativeRfi);
   $('#navigationGuideBtn').on('click', navigationGuideDialog);
   $('#checkUpdatesBtn').on('click', checkForAppUpdates);
@@ -180,12 +238,16 @@ function attachListeners() {
   registerMenu('selectFramerate', Views.SelectFramerateMenu);
   registerMenu('selectBitrate', Views.SelectBitrateMenu);
   registerMenu('selectLanguage', Views.SelectLanguageMenu);
+  registerMenu('selectControllerType', Views.SelectControllerTypeMenu);
   registerMenu('selectAudioBackend', Views.SelectAudioBackendMenu);
   registerMenu('selectAudio', Views.SelectAudioMenu);
+  registerMenu('selectSurroundQuality', Views.SelectSurroundQualityMenu);
   registerMenu('selectAudioJitter', Views.SelectAudioJitterMenu);
   registerMenu('selectCodec', Views.SelectCodecMenu);
   registerMenu('selectVirtualDisplay', Views.SelectVirtualDisplayMenu);
   registerMenu('selectScaleFactor', Views.SelectScaleFactorMenu);
+  registerMenu('selectStatsPosition', Views.SelectStatsPositionMenu);
+  registerMenu('selectSortAppsList', Views.SelectSortAppsListMenu);
 
   $(window).resize(fullscreenWasmModule);
 
@@ -536,6 +598,25 @@ function snackbarLogLong(...args) {
 // Handle layout elements when displaying the Hosts view
 function showHostsMode() {
   console.log('%c[index.js, showHostsMode]', 'color: green;', 'Entering "Show Hosts" mode.');
+  if (typeof stopLaunchScreenGamepadCancel === 'function') {
+    stopLaunchScreenGamepadCancel();
+  }
+  if (typeof appsGenerationGate !== 'undefined' && appsGenerationGate && typeof appsGenerationGate.cancel === 'function') {
+    appsGenerationGate.cancel();
+  }
+  if (typeof cancelBoxArtDownloads === 'function') {
+    cancelBoxArtDownloads();
+  }
+  if (typeof activeAppsHost !== 'undefined') {
+    activeAppsHost = null;
+  }
+  if (typeof activeAppsList !== 'undefined') {
+    activeAppsList = [];
+  }
+  if (typeof revokeBoxArtObjectUrls === 'function') {
+    revokeBoxArtObjectUrls();
+  }
+  setTvScreenSaver(true);
   $('#header-logo').show();
   $('#main-header').show();
   $('.nav-menu-parent').show();
@@ -621,6 +702,8 @@ function restoreUiAfterWasmLoad() {
   // Navigate to the Hosts view
   Navigation.push(Views.Hosts);
   showHostsMode();
+  // Warm the remaining WASM stream workers in the background now that Hosts UI is visible
+  fillThreadPool();
   // Set focus to current item and/or scroll to the current host row
   setTimeout(() => Navigation.switch(), 100);
 
@@ -1118,10 +1201,13 @@ function pairingDialog(nvhttpHost, onSuccess, onFailure) {
     // Find the existing overlay and dialog elements
     var pairingOverlay = document.querySelector('#pairingDialogOverlay');
     var pairingDialog = document.querySelector('#pairingDialog');
-    var randomNumber = String('0000' + (Math.random() * 10000 | 0)).slice(-4);
+    var pinValue = (typeof cryptoRand === 'function' && typeof window !== 'undefined' && window.crypto && typeof window.crypto.getRandomValues === 'function')
+      ? cryptoRand(10000)
+      : (Math.random() * 10000 | 0);
+    var randomNumber = String('0000' + pinValue).slice(-4);
 
     // Rollback to 'Cancel' button text when opening
-    $('#cancelPairing').text('Cancel');
+    $('#cancelPairing').text(t('Cancel'));
 
     // Change the dialog text element to include the random PIN number
     $('#pairingDialogText').html(
@@ -1179,11 +1265,13 @@ function pairingDialog(nvhttpHost, onSuccess, onFailure) {
       console.error('%c[index.js, pairingDialog]', 'color: green;', 'Error: Failed API object:\n', nvhttpHost, '\n' + nvhttpHost.toString()); // Logging both object (for console) and toString-ed object (for text logs)
       snackbarLog('Failed to pair with %1$s', nvhttpHost.hostname);
       // Keep the modal opened, but change the button for "Close"
-      $('#cancelPairing').text('Close');
+      $('#cancelPairing').text(t('Close'));
 
       // If the host is already in a streaming session or failed during pairing,
       // change the dialog text element to include the hostname and display the returned error message
-      if (nvhttpHost.currentGame != 0) {
+      if (String(failedPairing) === '-10') {
+        $('#pairingDialogText').html(t('Error: Wrong PIN for %1$s.<br><br>Check the PIN you entered on the host and try pairing again.', escapeHTML(nvhttpHost.hostname)));
+      } else if (nvhttpHost.currentGame != 0) {
         $('#pairingDialogText').html(t('Error: %1$s is currently busy!<br><br>You must stop the running app in order to pair with the host.', escapeHTML(nvhttpHost.hostname)));
       } else {
         $('#pairingDialogText').html(t('Error: Failed to pair with %1$s.<br><br>Please, try pairing with the host again.', escapeHTML(nvhttpHost.hostname)));
@@ -1676,6 +1764,10 @@ function deleteHostDialog(host) {
     $('#host-container-' + host.serverUid).remove();
     // Stop background polling for removed host
     endBackgroundPollingOfHost(host);
+    // Clean up cached box art and Smart Hub preview files for the removed host
+    if (typeof host.clearBoxArt === 'function') {
+      Promise.resolve(host.clearBoxArt()).catch(function() {});
+    }
     // Remove the host from the hosts object
     removedHostUids[host.serverUid] = true;
     delete hosts[host.serverUid];
@@ -1683,6 +1775,13 @@ function deleteHostDialog(host) {
     saveHosts();
     // Remove the host from the preview app cache and update Smart Hub Preview
     delete _previewApps[host.serverUid];
+    try {
+      localStorage.removeItem('favoriteApps_' + host.serverUid);
+      localStorage.removeItem('recentApps_' + host.serverUid);
+      localStorage.removeItem('lastOpenedApp_' + host.serverUid);
+    } catch (storageError) {
+      // Storage cleanup failure must not block host deletion
+    }
     savePreviewApps();
     updatePreviewData();
     // If host removed, show snackbar message
@@ -1741,9 +1840,20 @@ function deleteAllHostsDialog() {
           var host = hosts[serverUid];
           // Remove the host container from the grid
           $('#host-container-' + host.serverUid).remove();
+          // Clean up cached box art and Smart Hub preview files for each removed host
+          if (typeof host.clearBoxArt === 'function') {
+            Promise.resolve(host.clearBoxArt()).catch(function() {});
+          }
           // Remove the host from the hosts object
           removedHostUids[host.serverUid] = true;
           delete hosts[host.serverUid];
+          try {
+            localStorage.removeItem('favoriteApps_' + host.serverUid);
+            localStorage.removeItem('recentApps_' + host.serverUid);
+            localStorage.removeItem('lastOpenedApp_' + host.serverUid);
+          } catch (storageError) {
+            // Storage cleanup failure must not block deleting all hosts
+          }
           // Save the updated hosts (empty hosts object)
           saveHosts();
         }
@@ -1875,6 +1985,21 @@ function appSupportDialog() {
 // Handle layout elements when displaying the Settings view
 function showSettingsMode() {
   console.log('%c[index.js, showSettingsMode]', 'color: green;', 'Entering "Show Settings" mode.');
+  if (typeof appsGenerationGate !== 'undefined' && appsGenerationGate && typeof appsGenerationGate.cancel === 'function') {
+    appsGenerationGate.cancel();
+  }
+  if (typeof cancelBoxArtDownloads === 'function') {
+    cancelBoxArtDownloads();
+  }
+  if (typeof activeAppsHost !== 'undefined') {
+    activeAppsHost = null;
+  }
+  if (typeof activeAppsList !== 'undefined') {
+    activeAppsList = [];
+  }
+  if (typeof revokeBoxArtObjectUrls === 'function') {
+    revokeBoxArtObjectUrls();
+  }
   $('#header-logo').show();
   $('#main-header').show();
   $('#goBackBtn').show();
@@ -2704,6 +2829,157 @@ function stylizeBoxArts(freshApi, appIdsToStylize, appsGeneration) {
   });
 }
 
+var activeAppsHost = null;
+var activeAppsList = [];
+var activeBoxArtObjectUrls = [];
+
+function revokeBoxArtObjectUrls() {
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') {
+    activeBoxArtObjectUrls = [];
+    return;
+  }
+  while (activeBoxArtObjectUrls.length > 0) {
+    var url = activeBoxArtObjectUrls.pop();
+    try {
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      // Ignore already-revoked or invalid object URLs
+    }
+  }
+}
+
+function getAppSortOrder() {
+  var btn = typeof document !== 'undefined' ? document.getElementById('selectSortAppsList') : null;
+  var value = btn ? (btn.getAttribute('data-value') || (btn.dataset && btn.dataset.value)) : null;
+  if (typeof LibraryOrderSupport !== 'undefined') {
+    return LibraryOrderSupport.parseAppSortOrder(value);
+  }
+  return value === 'za' || value === 'recent' || value === 'host' ? value : 'az';
+}
+
+function applyAppSortOrder(value) {
+  var order = typeof LibraryOrderSupport !== 'undefined'
+    ? LibraryOrderSupport.parseAppSortOrder(value)
+    : (value === true ? 'za' : (value === 'za' || value === 'recent' || value === 'host' ? value : 'az'));
+  var btn = typeof $ === 'function' ? $('#selectSortAppsList') : null;
+  if (btn && btn.length) {
+    var item = $('.sortAppsListMenu li[data-value="' + order + '"]');
+    var label = item && item.length ? item.text() : order;
+    btn.text(label).attr('data-value', order).data('value', order);
+  }
+  return order;
+}
+
+function orderHostApps(appList, serverUid, explicitFavorites) {
+  if (!Array.isArray(appList)) {
+    return [];
+  }
+  var order = getAppSortOrder();
+  if (typeof LibraryOrderSupport !== 'undefined') {
+    var favorites = Array.isArray(explicitFavorites)
+      ? explicitFavorites
+      : LibraryOrderSupport.loadFavoriteApps(serverUid);
+    var recent = LibraryOrderSupport.loadRecentApps(serverUid);
+    return LibraryOrderSupport.orderAppList(appList, order, favorites, recent);
+  }
+  return sortTitles(appList.slice(), order === 'za' ? 'DESC' : 'ASC');
+}
+
+function recordRecentAppLaunch(host, app) {
+  if (!host || !host.serverUid || !app || typeof LibraryOrderSupport === 'undefined') {
+    return;
+  }
+  var updatedRecent = LibraryOrderSupport.recordRecentApp(
+    LibraryOrderSupport.loadRecentApps(host.serverUid),
+    app
+  );
+  LibraryOrderSupport.saveRecentApps(host.serverUid, updatedRecent);
+}
+
+function toggleFocusedAppFavorite() {
+  if ((typeof isInGame !== 'undefined' && isInGame) || (typeof isDialogOpen !== 'undefined' && isDialogOpen)) {
+    return false;
+  }
+  if (typeof Navigation !== 'undefined' && typeof Navigation.current === 'function' &&
+      typeof Views !== 'undefined' && Views.Apps && Navigation.current() !== Views.Apps) {
+    return false;
+  }
+  var appsScreen = typeof document !== 'undefined' ? document.getElementById('apps-screen') : null;
+  if (!appsScreen || (appsScreen.style && appsScreen.style.display === 'none')) {
+    return false;
+  }
+  if (!activeAppsHost || !Array.isArray(activeAppsList) || activeAppsList.length === 0) {
+    return false;
+  }
+  if (typeof LibraryOrderSupport === 'undefined' || typeof Views === 'undefined' || !Views.Apps || !Views.Apps.view) {
+    return false;
+  }
+  var currentTile = Views.Apps.view.current();
+  if (!currentTile || !currentTile.id) {
+    return false;
+  }
+  var appId = String(currentTile.id).replace(/^game-container-/, '');
+  var app = activeAppsList.find(function(candidate) {
+    return String(candidate.id) === appId;
+  });
+  if (!app) {
+    return false;
+  }
+  var serverUid = activeAppsHost.serverUid;
+  var favorites = LibraryOrderSupport.loadFavoriteApps(serverUid);
+  var result = LibraryOrderSupport.toggleFavoriteApp(favorites, app);
+  if (!LibraryOrderSupport.saveFavoriteApps(serverUid, result.favorites)) {
+    return false;
+  }
+
+  var grid = document.getElementById('game-grid');
+  var ordered = orderHostApps(activeAppsList, serverUid, result.favorites);
+  if (grid && typeof grid.appendChild === 'function') {
+    ordered.forEach(function(entry) {
+      var tile = document.getElementById('game-container-' + entry.id);
+      if (tile) {
+        if (tile.classList) {
+          tile.classList.toggle('is-favorite', LibraryOrderSupport.isAppFavorite(result.favorites, entry));
+        }
+        grid.appendChild(tile);
+      }
+    });
+  }
+
+  // Keep focus on the toggled tile at its new position
+  var nextIndex = -1;
+  for (var i = 0; i < ordered.length; i++) {
+    if (String(ordered[i].id) === appId) {
+      nextIndex = i;
+      break;
+    }
+  }
+  if (nextIndex >= 0) {
+    Views.Apps.view.index = nextIndex;
+    var movedTile = document.getElementById('game-container-' + appId);
+    if (movedTile) {
+      if (typeof centerInRow === 'function') {
+        centerInRow(movedTile, 'auto');
+      }
+      if (typeof movedTile.focus === 'function') {
+        try {
+          movedTile.focus({ preventScroll: true });
+        } catch (err) {
+          movedTile.focus();
+        }
+      }
+    }
+  }
+
+  // Keep Smart Hub Preview order synchronized with favorites
+  if (_isSmartHubSupported && _previewApps[serverUid] && Array.isArray(_previewApps[serverUid].apps)) {
+    _previewApps[serverUid].apps = orderHostApps(_previewApps[serverUid].apps, serverUid, result.favorites);
+    if (typeof savePreviewApps === 'function') savePreviewApps();
+    if (typeof updatePreviewData === 'function') updatePreviewData();
+  }
+  return true;
+}
+
 // Sort the app titles
 function sortTitles(list, sortOrder) {
   return list.sort((a, b) => {
@@ -2724,6 +3000,10 @@ function sortTitles(list, sortOrder) {
 // Handle layout elements when displaying the Apps view
 function showAppsMode() {
   console.log('%c[index.js, showAppsMode]', 'color: green;', 'Entering "Show Apps" mode.');
+  if (typeof stopLaunchScreenGamepadCancel === 'function') {
+    stopLaunchScreenGamepadCancel();
+  }
+  setTvScreenSaver(true);
   $('#header-logo').show();
   $('#main-header').show();
   $('#goBackBtn').show();
@@ -2800,6 +3080,12 @@ function showApps(host) {
     $('#wasmSpinnerLogo').hide();
     $('#wasmSpinnerMessage').text(t('Loading Apps...'));
 
+    activeAppsHost = null;
+    activeAppsList = [];
+    // Release object URLs from the previous grid before clearing its DOM nodes
+    if (typeof revokeBoxArtObjectUrls === 'function') {
+      revokeBoxArtObjectUrls();
+    }
     // Remove all game container elements from the game grid and from any other div elements
     $('#game-grid').empty();
     $('div.game-container').remove();
@@ -2841,12 +3127,14 @@ function showApps(host) {
           return;
         }
 
-        // Find the existing switch element
-        const sortAppsListSwitch = document.getElementById('sortAppsListSwitch');
-        // Defines the sort order based on the state of the switch
-        const sortOrder = sortAppsListSwitch.checked ? 'DESC' : 'ASC';
-        // If game grid is populated, sort the app list
-        const sortedAppList = sortTitles(appList, sortOrder);
+        activeAppsHost = host;
+        activeAppsList = appList.slice();
+        const favoriteApps = typeof LibraryOrderSupport !== 'undefined'
+          ? LibraryOrderSupport.loadFavoriteApps(host.serverUid)
+          : [];
+        const sortedAppList = typeof orderHostApps === 'function'
+          ? orderHostApps(appList, host.serverUid)
+          : sortTitles(appList, 'ASC');
         $('#apps-count').text(t('Apps: %1$d', sortedAppList.length));
 
         var previewSnapshot = null;
@@ -2908,10 +3196,11 @@ function showApps(host) {
           // To mitigate this, we ensure that we don't add a duplicate box art.
           // This isn't perfect: there's lots of RTTs before the logic prevents anything.
           if ($('#game-container-' + app.id).length === 0) {
+            var isFavorite = typeof LibraryOrderSupport !== 'undefined' && LibraryOrderSupport.isAppFavorite(favoriteApps, app);
             // A tile: the box art with the title under it
             var gameContainer = $('<div>', {
               id: 'game-container-' + app.id,
-              class: 'game-container ui-tile',
+              class: 'game-container ui-tile' + (isFavorite ? ' is-favorite' : ''),
               role: 'link',
               tabindex: 0,
               'aria-label': app.title
@@ -2925,6 +3214,11 @@ function showApps(host) {
             gameArt.append($('<span>', {
               class: 'ui-pill ui-pill--ok ui-tile__badge',
               text: t('Running')
+            }));
+            gameArt.append($('<span>', {
+              class: 'ui-tile__fav',
+              'aria-hidden': 'true',
+              text: '\u2605'
             }));
 
             // The title is under the box art, on two lines at most
@@ -2971,8 +3265,18 @@ function showApps(host) {
               return !appsGenerationGate.isCurrent(appsGeneration);
             })).then(function(resolvedPromise) {
               var isCurrentView = appsGenerationGate.isCurrent(appsGeneration);
+              var isBlobUrl = typeof resolvedPromise === 'string' && resolvedPromise.indexOf('blob:') === 0;
               if (isCurrentView) {
+                if (isBlobUrl && typeof activeBoxArtObjectUrls !== 'undefined') {
+                  activeBoxArtObjectUrls.push(resolvedPromise);
+                }
                 boxArtPlaceholderImg.src = resolvedPromise;
+              } else if (isBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+                try {
+                  URL.revokeObjectURL(resolvedPromise);
+                } catch (revokeError) {
+                  // Ignore invalid object URL
+                }
               }
               // Keep updating this host's preview snapshot even if the user already entered a stream
               // (which cancels appsGenerationGate) so finished box arts are not lost for Smart Hub.
@@ -3142,6 +3446,7 @@ function quitAppDialog(options) {
       quitAppOverlay.style.display = 'flex';
       quitAppDialog.showModal();
       isDialogOpen = true;
+      Views.QuitAppDialog.defaultFocusCancel = !!(hooks && hooks.defaultFocusCancel);
       Navigation.push(Views.QuitAppDialog);
 
       // Cancel the operation if the Cancel button is pressed
@@ -3151,6 +3456,7 @@ function quitAppDialog(options) {
         quitAppOverlay.style.display = 'none';
         quitAppDialog.close();
         isDialogOpen = false;
+        Views.QuitAppDialog.defaultFocusCancel = false;
         Navigation.pop();
         Navigation.switch();
         if (hooks && typeof hooks.onCancel === 'function') {
@@ -3165,6 +3471,7 @@ function quitAppDialog(options) {
         quitAppOverlay.style.display = 'none';
         quitAppDialog.close();
         isDialogOpen = false;
+        Views.QuitAppDialog.defaultFocusCancel = false;
         Navigation.pop();
         if (hooks) {
           hooks.onConfirm();
@@ -3196,8 +3503,157 @@ var liveBitrateTimer = null;
 var liveBitratePendingKbps = null;
 var hostMetricsTimer = null;
 var hostMetricsInFlight = false;
+var hostMetricsErrorLogged = false;
+var hostMetricsGeneration = 0;
 var lastVideoStatsText = '';
+var lastAudioStatsText = '';
 var lastHostMetricsText = '';
+var currentPerformanceStatsLevel = 0;
+var statsOverlayCompact = false;
+var statsOverlayGraph = typeof StatsOverlaySupport !== 'undefined' ? StatsOverlaySupport.createGraph() : null;
+var statsTextRows = null;
+var currentStatsPosition = 'top-left';
+
+function getPerformanceStatsLevel() {
+  return currentPerformanceStatsLevel;
+}
+
+function getStatsOverlayColors() {
+  var bar = '#EFF2F7';
+  var loss = '#FE8B83';
+  if (typeof getComputedStyle === 'function' && typeof document !== 'undefined' && document.documentElement) {
+    var computed = getComputedStyle(document.documentElement);
+    var textColor = computed.getPropertyValue('--ui-text');
+    var badColor = computed.getPropertyValue('--ui-bad');
+    if (textColor && textColor.trim()) {
+      bar = textColor.trim();
+    }
+    if (badColor && badColor.trim()) {
+      loss = badColor.trim();
+    }
+  }
+  return { bar: bar, loss: loss };
+}
+
+function clearStatsTextSizeLock(textElement) {
+  if (statsTextRows && (!textElement || statsTextRows.element === textElement)) {
+    if (statsTextRows.element && statsTextRows.element.style) {
+      statsTextRows.element.style.minWidth = '';
+      statsTextRows.element.style.minHeight = '';
+    }
+    statsTextRows = null;
+  }
+}
+
+function writeStatsTextRows(element, text) {
+  var lines = String(text || '').split('\n');
+  while (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  if (!statsTextRows || statsTextRows.element !== element) {
+    element.textContent = '';
+    statsTextRows = { element: element, rows: [], lines: [], width: 0, height: 0 };
+  }
+  var rows = statsTextRows;
+  while (rows.rows.length < lines.length) {
+    var row = document.createElement('div');
+    row.className = 'stats-row';
+    element.appendChild(row);
+    rows.rows.push(row);
+    rows.lines.push(null);
+  }
+  while (rows.rows.length > lines.length) {
+    element.removeChild(rows.rows.pop());
+    rows.lines.pop();
+  }
+  for (var i = 0; i < lines.length; i++) {
+    if (rows.lines[i] !== lines[i]) {
+      rows.rows[i].textContent = lines[i];
+      rows.lines[i] = lines[i];
+    }
+  }
+}
+
+function keepStatsTextSize() {
+  if (!statsTextRows || !statsTextRows.element || typeof statsTextRows.element.getBoundingClientRect !== 'function') {
+    return;
+  }
+  var box = statsTextRows.element.getBoundingClientRect();
+  if (box.width > statsTextRows.width) {
+    statsTextRows.width = Math.ceil(box.width);
+    statsTextRows.element.style.minWidth = statsTextRows.width + 'px';
+  }
+  if (box.height > statsTextRows.height) {
+    statsTextRows.height = Math.ceil(box.height);
+    statsTextRows.element.style.minHeight = statsTextRows.height + 'px';
+  }
+}
+
+function applyStatsPosition(position) {
+  var pos = typeof StatsOverlaySupport !== 'undefined'
+    ? StatsOverlaySupport.normalizePosition(position)
+    : (['top-left', 'top-right', 'bottom-left', 'bottom-right'].indexOf(position) >= 0 ? position : 'top-left');
+  currentStatsPosition = pos;
+  var overlay = typeof document !== 'undefined' ? document.getElementById('performance-stats') : null;
+  if (overlay && overlay.classList) {
+    overlay.classList.remove('stats-top-left', 'stats-top-right', 'stats-bottom-left', 'stats-bottom-right');
+    overlay.classList.add('stats-' + pos);
+  }
+  var warnings = typeof document !== 'undefined' ? document.getElementById('connection-warnings') : null;
+  if (warnings && warnings.classList) {
+    warnings.classList.toggle('is-left', pos === 'top-right');
+  }
+  var btn = typeof $ === 'function' ? $('#selectStatsPosition') : null;
+  if (btn && btn.length) {
+    var item = $('.statsPositionMenu li[data-value="' + pos + '"]');
+    var label = item && item.length ? item.text() : pos;
+    btn.text(label).attr('data-value', pos).data('value', pos);
+  }
+}
+
+function saveStatsPosition() {
+  var chosenPosition = $(this).data('value');
+  applyStatsPosition(chosenPosition);
+  console.log('%c[index.js, saveStatsPosition]', 'color: green;', 'Saving statsPosition value: ' + currentStatsPosition);
+  storeData('statsPosition', currentStatsPosition, null);
+}
+
+function onPerformanceStatsLevel(level, skipRefresh) {
+  var normalized = typeof StatsOverlaySupport !== 'undefined'
+    ? StatsOverlaySupport.normalizeLevel(level)
+    : (level === 1 || level === 2 ? level : 0);
+  currentPerformanceStatsLevel = normalized;
+  var enabled = normalized > 0;
+  var switchEl = $('#performanceStatsSwitch');
+  var btnEl = $('#performanceStatsBtn')[0];
+  if (switchEl.length && !!switchEl.prop('checked') !== enabled) {
+    if (btnEl && btnEl.MaterialSwitch) {
+      if (enabled) {
+        btnEl.MaterialSwitch.on();
+      } else {
+        btnEl.MaterialSwitch.off();
+      }
+      savePerformanceStats();
+    }
+  }
+  if (!enabled) {
+    $('#performance-stats').css('display', 'none');
+  } else {
+    $('#performance-stats').css('display', 'inline-block');
+  }
+  if (normalized === 2 && typeof isInGame !== 'undefined' && isInGame) {
+    var isCompact = typeof statsOverlayCompact !== 'undefined' && !!statsOverlayCompact;
+    var hasVideo = typeof lastVideoStatsText !== 'undefined' && !!lastVideoStatsText;
+    if (!isCompact && hasVideo && typeof startHostHardwareMetricsPolling === 'function') {
+      startHostHardwareMetricsPolling();
+    }
+  } else if (typeof stopHostHardwareMetricsPolling === 'function') {
+    stopHostHardwareMetricsPolling();
+  }
+  if (!skipRefresh && typeof StreamMenu !== 'undefined' && StreamMenu && typeof StreamMenu.isOpen === 'function' && StreamMenu.isOpen()) {
+    StreamMenu.refresh();
+  }
+}
 
 function formatHostHardwareMetrics(data) {
   if (!data || typeof data !== 'object') {
@@ -3238,37 +3694,131 @@ function formatHostHardwareMetrics(data) {
 
 function renderPerformanceStatsOverlay() {
   var el = $('#performance-stats');
-  if (!lastVideoStatsText && !lastHostMetricsText) {
-    el.css('background', 'transparent').text('');
+  var overlay = typeof document !== 'undefined' ? document.getElementById('performance-stats') : null;
+  var compact = typeof statsOverlayCompact !== 'undefined' && !!statsOverlayCompact;
+  var hasContent = compact
+    ? !!lastVideoStatsText
+    : !!(lastVideoStatsText || lastAudioStatsText || lastHostMetricsText);
+  if (!hasContent) {
+    if (typeof clearStatsTextSizeLock === 'function') {
+      clearStatsTextSizeLock();
+    }
+    if (overlay && overlay.classList) {
+      overlay.classList.remove('is-compact');
+    }
+    if (overlay) {
+      overlay.textContent = '';
+      if (overlay.style) {
+        overlay.style.background = 'transparent';
+        overlay.style.display = 'none';
+      }
+    }
+    el.css({ background: 'transparent', display: 'none' }).text('');
     return;
   }
-  var combined = lastVideoStatsText;
-  if (lastHostMetricsText) {
-    combined = combined ? (combined + '\n' + lastHostMetricsText) : lastHostMetricsText;
+  var parts = [];
+  if (lastVideoStatsText) {
+    parts.push(String(lastVideoStatsText).replace(/\n+$/, ''));
   }
-  el.css('background', 'rgba(0, 0, 0, 0.5)').text(combined);
+  if (!compact) {
+    if (lastAudioStatsText) {
+      parts.push(String(lastAudioStatsText).replace(/\n+$/, ''));
+    }
+    if (lastHostMetricsText) {
+      parts.push(String(lastHostMetricsText).replace(/\n+$/, ''));
+    }
+  }
+  var fullText = parts.join('\n');
+  if (!overlay || typeof overlay.querySelector !== 'function' || typeof document.createElement !== 'function') {
+    el.css({ background: '', display: 'inline-block' }).text(fullText);
+    return;
+  }
+  if (overlay.classList) {
+    overlay.classList.toggle('is-compact', compact);
+  }
+  overlay.style.background = '';
+  var textElement = overlay.querySelector('.stats-text');
+  var canvas = overlay.querySelector('.stats-graph');
+  if (!textElement) {
+    overlay.textContent = '';
+    textElement = document.createElement('div');
+    textElement.className = 'stats-text';
+    overlay.appendChild(textElement);
+    canvas = null;
+  }
+  if (compact) {
+    if (typeof clearStatsTextSizeLock === 'function') {
+      clearStatsTextSizeLock(textElement);
+    }
+    textElement.textContent = fullText;
+    if (canvas && canvas.parentNode === overlay) {
+      overlay.removeChild(canvas);
+    }
+  } else {
+    if (typeof writeStatsTextRows === 'function') {
+      writeStatsTextRows(textElement, fullText);
+    } else {
+      textElement.textContent = fullText;
+    }
+    var graph = typeof statsOverlayGraph !== 'undefined' ? statsOverlayGraph : null;
+    var hasPoints = graph && graph.points().length > 0;
+    if (hasPoints && typeof StatsOverlaySupport !== 'undefined') {
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.className = 'stats-graph';
+        canvas.width = 480;
+        canvas.height = 72;
+        overlay.insertBefore(canvas, textElement);
+      }
+      StatsOverlaySupport.drawGraph(canvas, graph, getStatsOverlayColors());
+    } else if (canvas && canvas.parentNode === overlay) {
+      overlay.removeChild(canvas);
+    }
+    overlay.style.display = 'inline-block';
+    if (typeof keepStatsTextSize === 'function') {
+      keepStatsTextSize();
+    }
+  }
+  overlay.style.display = 'inline-block';
+}
+
+function getActiveStreamHost() {
+  if (typeof streamLaunchHost !== 'undefined' && streamLaunchHost) {
+    return streamLaunchHost;
+  }
+  return api || null;
 }
 
 function stopHostHardwareMetricsPolling() {
+  hostMetricsGeneration++;
   if (hostMetricsTimer) {
     clearInterval(hostMetricsTimer);
     hostMetricsTimer = null;
   }
   hostMetricsInFlight = false;
+  hostMetricsErrorLogged = false;
   lastHostMetricsText = '';
 }
 
 function pollHostHardwareMetricsOnce() {
-  if (!isInGame || !api || !api.hardwareMetricsVersion || typeof api.getHardwareMetrics !== 'function') {
+  var metricsHost = typeof getActiveStreamHost === 'function' ? getActiveStreamHost() : (api || null);
+  if (!isInGame || !metricsHost || !(metricsHost.hardwareMetricsVersion > 0) || typeof metricsHost.getHardwareMetrics !== 'function') {
     return;
   }
   if (hostMetricsInFlight) {
     return;
   }
+  var gen = hostMetricsGeneration;
   hostMetricsInFlight = true;
-  api.getHardwareMetrics().then(function(metrics) {
+  Promise.resolve().then(function() {
+    return metricsHost.getHardwareMetrics();
+  }).then(function(metrics) {
+    if (gen !== hostMetricsGeneration || !isInGame || !hostMetricsTimer) {
+      return;
+    }
     hostMetricsInFlight = false;
-    if (!isInGame || !hostMetricsTimer) {
+    var compact = typeof statsOverlayCompact !== 'undefined' && !!statsOverlayCompact;
+    if (compact) {
       return;
     }
     var formatted = formatHostHardwareMetrics(metrics);
@@ -3276,29 +3826,66 @@ function pollHostHardwareMetricsOnce() {
       lastHostMetricsText = formatted;
       renderPerformanceStatsOverlay();
     }
-  }).catch(function() {
+  }).catch(function(err) {
+    if (gen !== hostMetricsGeneration || !isInGame || !hostMetricsTimer) {
+      return;
+    }
     hostMetricsInFlight = false;
+    if (!hostMetricsErrorLogged) {
+      hostMetricsErrorLogged = true;
+      if (typeof logDiagnostic === 'function') {
+        logDiagnostic('Host hardware metrics poll failed: ' + (err && err.message ? err.message : err));
+      }
+    }
   });
 }
 
 function startHostHardwareMetricsPolling() {
-  if (hostMetricsTimer || !isInGame || !api || !api.hardwareMetricsVersion) {
+  var metricsHost = typeof getActiveStreamHost === 'function' ? getActiveStreamHost() : (api || null);
+  if (hostMetricsTimer || !isInGame || !metricsHost || !(metricsHost.hardwareMetricsVersion > 0)) {
     return;
   }
-  pollHostHardwareMetricsOnce();
   hostMetricsTimer = setInterval(pollHostHardwareMetricsOnce, 1500);
+  pollHostHardwareMetricsOnce();
 }
 
-function updateVideoStatsOverlay(text) {
+function updateVideoStatsOverlay(text, options) {
+  var graph = typeof statsOverlayGraph !== 'undefined' ? statsOverlayGraph : null;
   if (text === null || text === undefined || text === '') {
     lastVideoStatsText = '';
+    lastAudioStatsText = '';
+    if (typeof statsOverlayCompact !== 'undefined') {
+      statsOverlayCompact = false;
+    }
+    if (graph) {
+      graph.clear();
+    }
     stopHostHardwareMetricsPolling();
     renderPerformanceStatsOverlay();
     return;
   }
+  var opts = options && typeof options === 'object' ? options : {};
+  var compact = !!opts.compact;
+  if (typeof statsOverlayCompact !== 'undefined') {
+    statsOverlayCompact = compact;
+  }
   lastVideoStatsText = text;
-  if (isInGame && api && api.hardwareMetricsVersion > 0) {
-    startHostHardwareMetricsPolling();
+  if (compact) {
+    lastAudioStatsText = '';
+    stopHostHardwareMetricsPolling();
+  } else {
+    if (typeof getAudioStatsLines === 'function') {
+      lastAudioStatsText = getAudioStatsLines() || '';
+    } else {
+      lastAudioStatsText = '';
+    }
+    if (opts.graphPoint && graph) {
+      graph.push(opts.graphPoint);
+    }
+    var metricsHost = typeof getActiveStreamHost === 'function' ? getActiveStreamHost() : (api || null);
+    if (isInGame && metricsHost && metricsHost.hardwareMetricsVersion > 0) {
+      startHostHardwareMetricsPolling();
+    }
   }
   renderPerformanceStatsOverlay();
 }
@@ -3309,14 +3896,34 @@ function onStreamOverlayReset() {
     liveBitrateTimer = null;
   }
   liveBitratePendingKbps = null;
+  pendingReconnectBitrateMbps = null;
+  reconnectBitrateNote = '';
   lastVideoStatsText = '';
+  lastAudioStatsText = '';
+  if (typeof statsOverlayCompact !== 'undefined') {
+    statsOverlayCompact = false;
+  }
+  if (typeof statsOverlayGraph !== 'undefined' && statsOverlayGraph) {
+    statsOverlayGraph.clear();
+  }
+  if (typeof clearStatsTextSizeLock === 'function') {
+    clearStatsTextSizeLock();
+  }
+  if (typeof currentPerformanceStatsLevel !== 'undefined') {
+    var switchEl = typeof $ === 'function' ? $('#performanceStatsSwitch') : null;
+    currentPerformanceStatsLevel = (switchEl && switchEl.length && switchEl.prop('checked')) ? 2 : 0;
+  }
   stopHostHardwareMetricsPolling();
+  if (typeof renderPerformanceStatsOverlay === 'function') {
+    renderPerformanceStatsOverlay();
+  }
 }
 
 function onStreamConnected() {
-  if (currentStream && api && typeof api.getAbrCapabilities === 'function' && !api.isNvidiaServerSoftware) {
+  var metricsHost = typeof getActiveStreamHost === 'function' ? getActiveStreamHost() : (api || null);
+  if (currentStream && metricsHost && typeof metricsHost.getAbrCapabilities === 'function' && !metricsHost.isNvidiaServerSoftware) {
     var connectedStream = currentStream;
-    api.getAbrCapabilities().then(function(caps) {
+    metricsHost.getAbrCapabilities().then(function(caps) {
       if (currentStream !== connectedStream) return;
       connectedStream.runtimeBitrateSupported = Boolean(caps && caps.runtimeBitrate);
       if (connectedStream.runtimeBitrateSupported) {
@@ -3331,7 +3938,19 @@ function onStreamConnected() {
       }
     });
   }
-  if ($('#performanceStatsSwitch').prop('checked') && api && api.hardwareMetricsVersion > 0) {
+  if (metricsHost && !metricsHost.isNvidiaServerSoftware && typeof logDiagnostic === 'function') {
+    if (metricsHost.hardwareMetricsVersion > 0) {
+      logDiagnostic('Host hardware metrics: v' + metricsHost.hardwareMetricsVersion);
+    } else {
+      logDiagnostic('Host hardware metrics: disabled or unsupported on host (HardwareMetricsVersion=' + (metricsHost.hardwareMetricsVersion || 0) + ')');
+    }
+  }
+  var isFullStats = typeof currentPerformanceStatsLevel !== 'undefined'
+    ? currentPerformanceStatsLevel === 2
+    : !!$('#performanceStatsSwitch').prop('checked');
+  var isCompact = typeof statsOverlayCompact !== 'undefined' && !!statsOverlayCompact;
+  var hasVideo = typeof lastVideoStatsText !== 'undefined' && !!lastVideoStatsText;
+  if (isFullStats && !isCompact && hasVideo && metricsHost && metricsHost.hardwareMetricsVersion > 0) {
     startHostHardwareMetricsPolling();
   }
 }
@@ -3341,7 +3960,7 @@ function applyLiveBitrateChange(deltaMbps) {
     return;
   }
   var minMbps = 1;
-  var maxMbps = 150;
+  var maxMbps = 250;
   var currentMbps = Number(currentStream.bitrateMbps) || 10;
   var nextMbps = Math.max(minMbps, Math.min(maxMbps, Math.round((currentMbps + deltaMbps) * 2) / 2));
   if (nextMbps === currentMbps) {
@@ -3400,6 +4019,413 @@ function updateStreamMenuChips() {
   });
 }
 
+// Keep the TV screensaver off during active playback and restore it in menus.
+function setTvScreenSaver(enabled) {
+  if (enabled ? tvScreenSaverEnabled !== false : tvScreenSaverEnabled === false) {
+    return;
+  }
+  try {
+    if (typeof webapis === 'undefined' || !webapis.appcommon ||
+        typeof webapis.appcommon.setScreenSaver !== 'function' ||
+        !webapis.appcommon.AppCommonScreenSaverState) {
+      return;
+    }
+    var states = webapis.appcommon.AppCommonScreenSaverState;
+    var requestedState = enabled ? states.SCREEN_SAVER_ON : states.SCREEN_SAVER_OFF;
+    if (requestedState === undefined) {
+      return;
+    }
+    var reqId = ++tvScreenSaverRequestId;
+    webapis.appcommon.setScreenSaver(requestedState, function() {
+      if (reqId === tvScreenSaverRequestId) {
+        tvScreenSaverEnabled = enabled;
+      }
+      logDiagnostic('TV screensaver turned ' + (enabled ? 'on' : 'off'));
+    }, function(error) {
+      if (reqId === tvScreenSaverRequestId) {
+        tvScreenSaverEnabled = null;
+      }
+      console.warn('%c[index.js, setTvScreenSaver]', 'color: green;',
+        'Warning: Failed to turn screensaver ' + (enabled ? 'on' : 'off') + ': ' + (error && error.name) + ' ' + (error && error.message));
+    });
+  } catch (e) {
+    console.warn('%c[index.js, setTvScreenSaver]', 'color: green;',
+      'Warning: Failed to set screensaver: ' + (e && e.name) + ' ' + (e && e.message));
+  }
+}
+
+function isLaunchScreenActive() {
+  if (typeof isStreamStartPending === 'function' && isStreamStartPending()) {
+    return true;
+  }
+  var spinner = document.getElementById('loadingSpinner');
+  return !!(spinner && spinner.style && spinner.style.display && spinner.style.display !== 'none');
+}
+
+function cancelStartingStream() {
+  stopLaunchScreenGamepadCancel();
+  var wasNativeSent = typeof nativeStreamStartSent !== 'undefined' && nativeStreamStartSent;
+  var cancelledRetry = typeof cancelPendingStreamRetry === 'function' && cancelPendingStreamRetry();
+  if (wasNativeSent || !cancelledRetry) {
+    if (typeof Module !== 'undefined' && Module && typeof Module.stopStream === 'function') {
+      if (typeof nativeStreamStartSent !== 'undefined') {
+        nativeStreamStartSent = false;
+      }
+      Module.stopStream();
+      return true;
+    }
+  }
+  return cancelledRetry;
+}
+
+// Lightweight launch-screen watcher allowing controller B to cancel while "Starting..." is shown.
+function watchLaunchScreenGamepadCancel() {
+  stopLaunchScreenGamepadCancel();
+  if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+    return;
+  }
+  var prevB = [];
+  var readPads = function() {
+    try {
+      return navigator.getGamepads() || [];
+    } catch (e) {
+      return [];
+    }
+  };
+  var initialPads = readPads();
+  for (var i = 0; i < initialPads.length; i++) {
+    prevB[i] = !!(initialPads[i] && initialPads[i].buttons && initialPads[i].buttons[1] && initialPads[i].buttons[1].pressed);
+  }
+  launchCancelArmed = true;
+  launchCancelTimer = setInterval(function() {
+    if (!launchCancelArmed || !isInGame || !isLaunchScreenActive()) {
+      stopLaunchScreenGamepadCancel();
+      return;
+    }
+    var pads = readPads();
+    for (var idx = 0; idx < pads.length; idx++) {
+      var pad = pads[idx];
+      var pressed = !!(pad && pad.buttons && pad.buttons[1] && pad.buttons[1].pressed);
+      if (pressed && !prevB[idx]) {
+        cancelStartingStream();
+        return;
+      }
+      prevB[idx] = pressed;
+    }
+  }, 100);
+}
+
+function stopLaunchScreenGamepadCancel() {
+  launchCancelArmed = false;
+  if (launchCancelTimer !== null) {
+    clearInterval(launchCancelTimer);
+    launchCancelTimer = null;
+  }
+}
+
+function applyBitrateSliderValue(mbps) {
+  var clamped = Math.max(0.5, Math.min(250, Number(mbps) || 10));
+  var slider = $('#bitrateSlider');
+  if (slider && slider[0]) {
+    if (slider[0].MaterialSlider && typeof slider[0].MaterialSlider.change === 'function') {
+      slider[0].MaterialSlider.change(clamped);
+    } else {
+      slider.val(clamped);
+    }
+  }
+  if (typeof saveBitrate === 'function') {
+    saveBitrate();
+  }
+}
+
+function restartStreamWithSettings(change) {
+  if (!isInGame || !streamLaunchHost || streamLaunchAppId == null || !change) {
+    return false;
+  }
+  if (typeof Module === 'undefined' || !Module || typeof Module.stopStream !== 'function') {
+    return false;
+  }
+  if (change.bitrateMbps !== undefined) {
+    applyBitrateSliderValue(change.bitrateMbps);
+  }
+  logDiagnostic('Reconnecting stream with new bitrate: ' + change.bitrateMbps + ' Mbps');
+  pendingStreamRestart = { bitrateMbps: change.bitrateMbps };
+  StreamMenu.close();
+  Module.stopStream();
+  return true;
+}
+
+function resumeStreamAfterSettingsChange(errorCode) {
+  var change = pendingStreamRestart;
+  pendingStreamRestart = null;
+  if (settingsRestartTimer !== null) {
+    clearTimeout(settingsRestartTimer);
+    settingsRestartTimer = null;
+  }
+  var host = streamLaunchHost;
+  var appID = streamLaunchAppId;
+  if (!change || errorCode !== 0 || !host || appID == null ||
+      (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') ||
+      wasStreamStoppedInBackground) {
+    return false;
+  }
+  var launchId = streamLaunchId;
+  streamLaunchPending = true;
+  isInGame = true;
+  $('#connection-warnings, #performance-stats').text('');
+  $('#wasm_module').css('display', 'none');
+  $('body').css('background', '');
+  $('#loadingSpinner').css('display', 'inline-block');
+  $('#loadingSpinnerMessage').text(t('Reconnecting with %1$s Mbps...', change.bitrateMbps));
+  watchLaunchScreenGamepadCancel();
+  settingsRestartTimer = setTimeout(function() {
+    settingsRestartTimer = null;
+    if (launchId !== streamLaunchId || isInGame !== true) {
+      streamLaunchPending = false;
+      return;
+    }
+    startGame(host, appID, 'settings');
+  }, SETTINGS_RESTART_DELAY_MS);
+  return true;
+}
+
+function scrollStreamMenuItem(id) {
+  var el = id && typeof document !== 'undefined' ? document.getElementById(id) : null;
+  if (el && typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function requestStreamKeyframe() {
+  var requested = typeof Module !== 'undefined' && Module &&
+    typeof Module.requestIdrFrame === 'function' && Module.requestIdrFrame() === true;
+  logDiagnostic(requested ? 'Refresh picture: requested IDR frame' : 'Refresh picture: no running stream');
+  return requested;
+}
+
+function sendKeyComboToHost(keyCodes) {
+  if (!Array.isArray(keyCodes) || typeof Module === 'undefined' || !Module || typeof Module.sendKeyboardEvent !== 'function') {
+    return;
+  }
+  StreamMenuSupport.buildKeyComboEvents(keyCodes).forEach(function(event) {
+    Module.sendKeyboardEvent(event.keyCode, event.action, event.modifiers);
+  });
+}
+
+function runStreamShortcut(buttonId) {
+  if (isInGame !== true) {
+    return;
+  }
+  var shortcuts = StreamMenuSupport.STREAM_MENU_SHORTCUTS;
+  var fkeys = StreamMenuSupport.STREAM_FUNCTION_KEYS;
+  var codes = Object.prototype.hasOwnProperty.call(shortcuts, buttonId) ? shortcuts[buttonId]
+    : (Object.prototype.hasOwnProperty.call(fkeys, buttonId) ? fkeys[buttonId] : null);
+  if (!codes) {
+    return;
+  }
+  StreamMenu.close();
+  sendKeyComboToHost(codes);
+}
+
+var STREAM_SUBPANEL_IDS = {
+  text: 'streamMenuTextPanel',
+  shortcuts: 'streamMenuShortcutsPanel',
+  fkeys: 'streamMenuFKeysPanel'
+};
+
+function getStreamSubpanelView(id) {
+  if (id === 'text') return Views.StreamText;
+  if (id === 'shortcuts') return Views.StreamShortcuts;
+  return Views.StreamFKeys;
+}
+
+function startStreamTextEditing() {
+  var input = document.getElementById('streamTextInput');
+  if (!input) return;
+  input.readOnly = false;
+  input.focus();
+  if (typeof input.click === 'function') {
+    input.click();
+  }
+}
+
+function stopStreamTextEditing() {
+  var input = document.getElementById('streamTextInput');
+  if (!input) return;
+  input.readOnly = true;
+  if (typeof input.blur === 'function') {
+    input.blur();
+  }
+}
+
+function getStreamTextError(result) {
+  switch (result) {
+    case StreamMenuSupport.TEXT_INPUT_NO_STREAM:
+      return t('The text can\'t be sent, since the stream has ended.');
+    case StreamMenuSupport.TEXT_INPUT_EMPTY:
+      return t('Type a text first.');
+    case StreamMenuSupport.TEXT_INPUT_TOO_LONG:
+      return t('The text is too long to send at once. Send it in shorter parts.');
+    case StreamMenuSupport.TEXT_INPUT_INVALID:
+      return t('The text has a character that can\'t be sent.');
+    default:
+      return t('The text couldn\'t be sent. Try again.');
+  }
+}
+
+// Never log the text, its length, or its bytes because it may contain a password.
+function sendStreamText() {
+  if (streamMenuSubpanel !== 'text') {
+    return;
+  }
+  var input = document.getElementById('streamTextInput');
+  var status = document.getElementById('streamTextStatus');
+  var text = input ? input.value : '';
+  var result = StreamMenuSupport.checkStreamText(text);
+  if (result === StreamMenuSupport.TEXT_INPUT_OK) {
+    result = (typeof Module !== 'undefined' && Module && typeof Module.sendText === 'function')
+      ? Module.sendText(text)
+      : StreamMenuSupport.TEXT_INPUT_NOT_SENT;
+  }
+  logDiagnostic('Stream text send result: ' + result);
+  if (result !== StreamMenuSupport.TEXT_INPUT_OK) {
+    if (status) {
+      status.textContent = getStreamTextError(result);
+    }
+    if (result === StreamMenuSupport.TEXT_INPUT_EMPTY) {
+      if (typeof Views !== 'undefined' && Views && Views.StreamText && Views.StreamText.view) {
+        if (typeof unmark === 'function') {
+          unmark(Views.StreamText.view.current());
+        }
+        Views.StreamText.view.index = 0;
+        if (typeof mark === 'function') {
+          mark(Views.StreamText.view.current());
+        }
+      }
+      startStreamTextEditing();
+    }
+    return;
+  }
+  StreamMenu.close();
+  snackbarLog('Text sent to the PC');
+}
+
+function openStreamMenuSubpanel(id) {
+  var panelId = STREAM_SUBPANEL_IDS[id];
+  if (!panelId || !StreamMenu.isOpen() || streamMenuSubpanel !== null) {
+    return;
+  }
+  var mainList = document.getElementById('streamMenuMainList');
+  var endList = document.getElementById('streamMenuEndList');
+  var panel = document.getElementById(panelId);
+  if (!panel) return;
+  if (mainList) mainList.hidden = true;
+  if (endList) endList.hidden = true;
+  panel.hidden = false;
+  streamMenuSubpanel = id;
+  if (id === 'text') {
+    var input = document.getElementById('streamTextInput');
+    var status = document.getElementById('streamTextStatus');
+    if (input) input.value = '';
+    if (status) status.textContent = '';
+  }
+  var view = getStreamSubpanelView(id);
+  view.view.reset();
+  Navigation.push(view);
+  if (id === 'text') {
+    startStreamTextEditing();
+  }
+}
+
+function hideStreamMenuSubpanel() {
+  if (streamMenuSubpanel === null) {
+    return;
+  }
+  var panelId = STREAM_SUBPANEL_IDS[streamMenuSubpanel];
+  if (streamMenuSubpanel === 'text') {
+    stopStreamTextEditing();
+    var input = document.getElementById('streamTextInput');
+    var status = document.getElementById('streamTextStatus');
+    if (input) input.value = '';
+    if (status) status.textContent = '';
+  }
+  var panel = panelId ? document.getElementById(panelId) : null;
+  if (panel) panel.hidden = true;
+  var mainList = document.getElementById('streamMenuMainList');
+  var endList = document.getElementById('streamMenuEndList');
+  if (mainList) mainList.hidden = false;
+  if (endList) endList.hidden = false;
+  streamMenuSubpanel = null;
+}
+
+function closeStreamMenuSubpanel() {
+  if (streamMenuSubpanel === null) {
+    return;
+  }
+  hideStreamMenuSubpanel();
+  Navigation.pop();
+}
+
+function isStreamTextFieldEvent(e) {
+  if (streamMenuSubpanel !== 'text') return false;
+  var input = document.getElementById('streamTextInput');
+  return !!(input && !input.readOnly && e.target === input);
+}
+
+function handleStreamTextKeyCapture(e) {
+  if (!isStreamTextFieldEvent(e) || e.isComposing || e.keyCode === 229) {
+    return;
+  }
+  var code = e.keyCode;
+  var isSend = code === 13 || code === 65376;
+  var isCancel = code === 10009 || code === 65385 || code === 27;
+  var isLeave = code === 40 || code === 9;
+  if (e.repeat && (isSend || isCancel)) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  if (isSend) {
+    e.preventDefault();
+    e.stopPropagation();
+    sendStreamText();
+  } else if (isCancel) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeStreamMenuSubpanel();
+  } else if (isLeave) {
+    e.preventDefault();
+    e.stopPropagation();
+    stopStreamTextEditing();
+    if (Views && Views.StreamText && Views.StreamText.view) {
+      Views.StreamText.view.next();
+    }
+  }
+}
+
+function initStreamMenuListeners() {
+  $('#streamMenuResume').on('click', function() { StreamMenu.activate('resume'); });
+  $('#streamMenuStats').on('click', function() { StreamMenu.activate('stats'); });
+  $('#streamMenuMouse').on('click', function() { StreamMenu.activate('mouse'); });
+  $('#streamMenuBitrate').on('click', function() { StreamMenu.activate('bitrate'); });
+  $('#streamMenuRefresh').on('click', function() { StreamMenu.activate('refresh'); });
+  $('#streamMenuText').on('click', function() { StreamMenu.activate('text'); });
+  $('#streamMenuShortcuts').on('click', function() { StreamMenu.activate('shortcuts'); });
+  $('#streamMenuFKeys').on('click', function() { StreamMenu.activate('fkeys'); });
+  $('#streamMenuDisconnect').on('click', function() { StreamMenu.activate('disconnect'); });
+  $('#streamMenuQuit').on('click', function() { StreamMenu.activate('quit'); });
+  $('#streamTextSend').on('click', sendStreamText);
+  $('#streamTextCancel').on('click', closeStreamMenuSubpanel);
+  $('#streamMenuShortcutsBack').on('click', closeStreamMenuSubpanel);
+  $('#streamMenuFKeysBack').on('click', closeStreamMenuSubpanel);
+  Object.keys(StreamMenuSupport.STREAM_MENU_SHORTCUTS).forEach(function(id) {
+    $('#' + id).on('click', function() { runStreamShortcut(id); });
+  });
+  Object.keys(StreamMenuSupport.STREAM_FUNCTION_KEYS).forEach(function(id) {
+    $('#' + id).on('click', function() { runStreamShortcut(id); });
+  });
+}
+
 // The stream menu: hold Select on the pad, or press the green key of the remote. What is in it and what the items do is in
 // stream_menu.js; this is the page around it (the panel, the controls that it takes, the quit dialog)
 const StreamMenu = StreamMenuSupport.createMenu({
@@ -3407,14 +4433,72 @@ const StreamMenu = StreamMenuSupport.createMenu({
   volume: VolumeControl,
   bitrate: {
     read: function() {
+      var hasStream = !!currentStream;
+      var liveSupported = Boolean(hasStream && currentStream.runtimeBitrateSupported);
+      var currentMbps = hasStream && typeof currentStream.bitrateMbps === 'number' ? currentStream.bitrateMbps : 0;
+      if (liveSupported) {
+        return {
+          supported: true,
+          mode: 'live',
+          bitrateMbps: currentMbps,
+          pendingMbps: currentMbps,
+          note: ''
+        };
+      }
+      if (!hasStream) {
+        return { supported: false, mode: 'disabled', bitrateMbps: 0, pendingMbps: 0, note: '' };
+      }
+      var pendingMbps = (typeof pendingReconnectBitrateMbps !== 'undefined' && pendingReconnectBitrateMbps !== null)
+        ? pendingReconnectBitrateMbps
+        : currentMbps;
+      var changed = pendingMbps !== currentMbps;
+      var note = typeof reconnectBitrateNote !== 'undefined' ? reconnectBitrateNote : '';
       return {
-        supported: Boolean(currentStream && currentStream.runtimeBitrateSupported),
-        bitrateMbps: currentStream && typeof currentStream.bitrateMbps === 'number' ? currentStream.bitrateMbps : 0
+        supported: false,
+        mode: 'reconnect',
+        bitrateMbps: currentMbps,
+        pendingMbps: pendingMbps,
+        note: changed ? t('OK: reconnect (now %1$s Mbps)', currentMbps) : note
       };
     },
     adjust: function(deltaMbps) {
-      if (typeof applyLiveBitrateChange === 'function') {
-        applyLiveBitrateChange(deltaMbps);
+      if (currentStream && currentStream.runtimeBitrateSupported) {
+        if (typeof applyLiveBitrateChange === 'function') {
+          applyLiveBitrateChange(deltaMbps);
+        }
+        return;
+      }
+      if (!currentStream) {
+        return;
+      }
+      var base = (typeof pendingReconnectBitrateMbps !== 'undefined' && pendingReconnectBitrateMbps !== null)
+        ? pendingReconnectBitrateMbps
+        : (Number(currentStream.bitrateMbps) || 10);
+      var minMbps = StreamMenuSupport.BITRATE_MIN_MBPS;
+      var next;
+      if (base <= 5 && deltaMbps < 0) {
+        next = Math.max(minMbps, base <= 1 ? minMbps : Math.floor(base) - 1);
+      } else if (base < 5 && deltaMbps > 0) {
+        next = Math.min(5, base < 1 ? 1 : Math.floor(base) + 1);
+      } else {
+        next = Math.round((base + deltaMbps) / StreamMenuSupport.BITRATE_STEP_MBPS) * StreamMenuSupport.BITRATE_STEP_MBPS;
+      }
+      pendingReconnectBitrateMbps = Math.max(minMbps, Math.min(StreamMenuSupport.BITRATE_MAX_MBPS, next));
+      reconnectBitrateNote = '';
+    },
+    apply: function() {
+      if (!currentStream || currentStream.runtimeBitrateSupported) {
+        return;
+      }
+      var currentMbps = Number(currentStream.bitrateMbps) || 0;
+      if (typeof pendingReconnectBitrateMbps === 'undefined' || pendingReconnectBitrateMbps === null || pendingReconnectBitrateMbps === currentMbps) {
+        reconnectBitrateNote = t('Use LEFT and RIGHT to adjust');
+        return;
+      }
+      var nextMbps = pendingReconnectBitrateMbps;
+      if (typeof restartStreamWithSettings === 'function' && restartStreamWithSettings({ bitrateMbps: nextMbps })) {
+        pendingReconnectBitrateMbps = null;
+        reconnectBitrateNote = '';
       }
     }
   },
@@ -3422,9 +4506,28 @@ const StreamMenu = StreamMenuSupport.createMenu({
   leave: leaveStreamMenu,
   render: renderStreamMenu,
   statsOn: function() { return $('#performanceStatsSwitch').prop('checked'); },
+  statsLevel: function() {
+    if (typeof getPerformanceStatsLevel === 'function') {
+      return getPerformanceStatsLevel();
+    }
+    return $('#performanceStatsSwitch').prop('checked') ? 2 : 0;
+  },
   mouseEnabled: function() { return $('#mouseEmulationSwitch').prop('checked'); },
+  refreshPicture: function() {
+    if (typeof requestStreamKeyframe === 'function') {
+      requestStreamKeyframe();
+    }
+  },
+  openSubpanel: function(id) {
+    if (typeof openStreamMenuSubpanel === 'function') {
+      openStreamMenuSubpanel(id);
+    }
+  },
   disconnect: function() {
     StreamMenu.close();
+    if (typeof cancelPendingStreamRetry === 'function' && cancelPendingStreamRetry()) {
+      return;
+    }
     Module.stopStream();
   },
   quit: quitFromStreamMenu,
@@ -3439,6 +4542,13 @@ var streamMenuPushed = false;
 function enterStreamMenu() {
   const menu = document.getElementById('stream-menu');
   if (!menu) return;
+  if (typeof stopLaunchScreenGamepadCancel === 'function') {
+    stopLaunchScreenGamepadCancel();
+  }
+  if (typeof pendingReconnectBitrateMbps !== 'undefined') {
+    pendingReconnectBitrateMbps = null;
+    reconnectBitrateNote = '';
+  }
   const stream = currentStream || { title: '', host: '', summary: [] };
   document.getElementById('stream-menu-sub').textContent = [stream.title, stream.host].filter(Boolean).join(' · ');
   const chips = document.getElementById('stream-menu-chips');
@@ -3467,12 +4577,21 @@ function enterStreamMenu() {
 
 // The controls go back to what they were during a stream: the loop of the pads is paused, the navigation is stopped
 function leaveStreamMenu() {
+  if (typeof streamMenuSubpanel !== 'undefined' && streamMenuSubpanel !== null) {
+    if (typeof hideStreamMenuSubpanel === 'function') {
+      hideStreamMenuSubpanel();
+    }
+    Navigation.pop();
+  }
   // The stream may have ended while the quit dialog asked: it goes away with the menu that it was over
   const quitDialog = document.querySelector('#quitAppDialog');
   if (quitDialog && quitDialog.open) {
     document.querySelector('#quitAppDialogOverlay').style.display = 'none';
     quitDialog.close();
     isDialogOpen = false;
+    if (typeof Views !== 'undefined' && Views && Views.QuitAppDialog) {
+      Views.QuitAppDialog.defaultFocusCancel = false;
+    }
     Navigation.pop();
   }
   if (streamMenuPushed) {
@@ -3492,7 +4611,7 @@ function leaveStreamMenu() {
   logDiagnostic('Stream menu closed');
 }
 
-// Draws what changes in the menu: the volume row, runtime bitrate row, and the two toggles
+// Draws what changes in the menu: the volume row, bitrate row (live or reconnect), and the two toggles
 function renderStreamMenu(model) {
   const cells = document.querySelectorAll('#stream-menu-cells .ui-streammenu__cell');
   model.items.forEach(function(item) {
@@ -3506,13 +4625,18 @@ function renderStreamMenu(model) {
       const bitrateBtn = document.getElementById('streamMenuBitrate');
       const bitrateText = document.getElementById('stream-menu-bitrate');
       const bitrateNote = document.getElementById('stream-menu-bitrate-note');
+      const shownMbps = item.mode === 'reconnect' && item.pendingMbps > 0 ? item.pendingMbps : item.bitrateMbps;
       if (bitrateBtn) bitrateBtn.classList.toggle('is-disabled', !item.enabled);
-      if (bitrateText) bitrateText.textContent = item.bitrateMbps > 0 ? (item.bitrateMbps + ' Mbps') : '';
-      if (bitrateNote) bitrateNote.textContent = item.enabled ? '' : t('Host does not support live bitrate');
+      if (bitrateText) bitrateText.textContent = shownMbps > 0 ? (shownMbps + ' Mbps') : '';
+      if (bitrateNote) bitrateNote.textContent = item.note || '';
     } else if (item.id === 'stats' || item.id === 'mouse') {
       const prefix = item.id === 'stats' ? 'stats' : 'mouse';
       document.getElementById('stream-menu-' + prefix + '-toggle').classList.toggle('is-on', !!item.on);
-      document.getElementById('stream-menu-' + prefix + '-text').textContent = t(item.on ? 'On' : 'Off');
+      var stateLabel = item.on ? 'On' : 'Off';
+      if (item.id === 'stats' && typeof item.level === 'number') {
+        stateLabel = item.level === 1 ? 'Compact' : (item.level === 2 ? 'Full' : 'Off');
+      }
+      document.getElementById('stream-menu-' + prefix + '-text').textContent = t(stateLabel);
       // A switch that the setting keeps off says so under its name
       if (item.id === 'mouse') {
         document.getElementById('stream-menu-mouse-note').textContent = item.enabled ? '' : t('Off in settings');
@@ -3523,17 +4647,21 @@ function renderStreamMenu(model) {
 }
 
 // Quit the game and disconnect: the dialog of the library asks first, over the video (the panel steps aside), and a cancel
-// brings the panel back
+// brings the panel back. Default focus is on Cancel to prevent accidental quits.
 function quitFromStreamMenu() {
   const menu = document.getElementById('stream-menu');
   menu.classList.remove('is-open');
   quitAppDialog({
     title: currentStream ? currentStream.title : '',
+    defaultFocusCancel: true,
     onCancel: function() {
       menu.classList.add('is-open');
     },
     onConfirm: function() {
       StreamMenu.close();
+      if (typeof cancelPendingStreamRetry === 'function' && cancelPendingStreamRetry()) {
+        return;
+      }
       Module.stopStream();
     }
   });
@@ -3573,8 +4701,18 @@ var rumbleThrottle = RumbleThrottle.create({
 
 // Called by the native side for every rumble change of the host. The two motors arrive as 16 bit numbers: the high
 // frequency motor is the weak one and the low frequency motor is the strong one.
+function logRumbleSummaryIfDue() {
+  if (typeof rumbleThrottle !== 'undefined' && rumbleThrottle && typeof rumbleThrottle.takeLogSummary === 'function') {
+    var rumbleSummary = rumbleThrottle.takeLogSummary();
+    if (rumbleSummary) {
+      logDiagnostic(rumbleSummary);
+    }
+  }
+}
+
 function handleRumble(controllerNumber, lowFreqMotor, highFreqMotor) {
   rumbleThrottle.update(controllerNumber, highFreqMotor / 65535, lowFreqMotor / 65535);
+  logRumbleSummaryIfDue();
 }
 
 // The connection is up: write where the time of the start went
@@ -3601,6 +4739,15 @@ function showStreamMode() {
   if (typeof cancelBoxArtDownloads === 'function') {
     cancelBoxArtDownloads();
   }
+  if (typeof activeAppsHost !== 'undefined') {
+    activeAppsHost = null;
+  }
+  if (typeof activeAppsList !== 'undefined') {
+    activeAppsList = [];
+  }
+  if (typeof revokeBoxArtObjectUrls === 'function') {
+    revokeBoxArtObjectUrls();
+  }
 
   isInGame = true;
 
@@ -3608,6 +4755,9 @@ function showStreamMode() {
   // the system too, so that the bar of the system does not show over the stream. The main thread is watched for late timers
   VolumeControl.start(isVolumeBarEnabled());
   LagWatch.start();
+  if (typeof rumbleThrottle !== 'undefined' && rumbleThrottle && typeof rumbleThrottle.resetLogWindow === 'function') {
+    rumbleThrottle.resetLogWindow();
+  }
 
   // The native input thread reads the controllers during the stream, so the loop that polls them for menu
   // navigation only costs the main thread work. It resumes together with the app list.
@@ -3617,6 +4767,9 @@ function showStreamMode() {
     var uiGamepadStats = Controller.getStats();
     logDiagnostic('UI gamepad watching paused for the stream (polls=' + uiGamepadStats.polls +
       ' events=' + uiGamepadStats.events + ' since the app started)');
+  }
+  if (typeof watchLaunchScreenGamepadCancel === 'function') {
+    watchLaunchScreenGamepadCancel();
   }
   fullscreenWasmModule();
   handleOnScreenOverlays();
@@ -3670,36 +4823,491 @@ function showLaunchClientWarning($root) {
   snackbarLogLong(displayText);
 }
 
+var SURROUND_AUDIO_INFO = Object.freeze({
+  'Stereo': 0x030002,
+  '51Surround': 0x3F0006,
+  '71Surround': 0x63F0008
+});
+
+function getSurroundAudioInfo(audioConfig) {
+  if (audioConfig === '51Surround') {
+    return SURROUND_AUDIO_INFO['51Surround'];
+  }
+  if (audioConfig === '71Surround') {
+    return SURROUND_AUDIO_INFO['71Surround'];
+  }
+  return SURROUND_AUDIO_INFO['Stereo'];
+}
+
+function sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround) {
+  if (typeof Module !== 'undefined' && Module && typeof Module.setNextStreamOptions === 'function') {
+    Module.setNextStreamOptions(!!videoQos, !!audioQos, !!hdrMetadata, efficientSurround !== false);
+  }
+}
+
+function sendNextControllerOptions(controllerType, controllerMappings) {
+  if (typeof Module !== 'undefined' && Module && typeof Module.setNextControllerOptions === 'function') {
+    Module.setNextControllerOptions(String(controllerType || 'Auto'), String(controllerMappings || ''));
+  }
+}
+
+var threadPoolWaitTimedOut = false;
+
+function normalizeCodecModes(modes) {
+  return (typeof modes === 'number' && isFinite(modes)) ? (modes | 0) : 0;
+}
+
+// Lazily spawn the remaining Emscripten pthread workers after Hosts UI is visible so app startup is ~2x faster.
+// Every call returns the same promise; it resolves to true when all THREAD_POOL_SIZE workers are ready, or false
+// if worker creation failed (never rejects).
+function fillThreadPool() {
+  if (threadPoolFill) {
+    return threadPoolFill;
+  }
+  threadPoolFill = new Promise(function(resolve) {
+    if (typeof PThread === 'undefined' || !PThread ||
+        !Array.isArray(PThread.unusedWorkers) || !Array.isArray(PThread.runningWorkers) ||
+        typeof PThread.allocateUnusedWorkers !== 'function') {
+      resolve(true);
+      return;
+    }
+    var startTime = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+      ? performance.now()
+      : Date.now();
+    var missing = THREAD_POOL_SIZE - PThread.unusedWorkers.length - PThread.runningWorkers.length;
+    if (missing <= 0) {
+      resolve(true);
+      return;
+    }
+    var loading = 0;
+    var isComplete = true;
+    var loadNext = function() {
+      if (missing > 0) {
+        var worker = null;
+        var callbackFired = false;
+        var beforeLen = PThread.unusedWorkers.length;
+        missing--;
+        loading++;
+        try {
+          PThread.allocateUnusedWorkers(1, function() {
+            callbackFired = true;
+            if (worker) {
+              PThread.unusedWorkers.push(worker);
+            }
+            loading--;
+            loadNext();
+          });
+          // Emscripten pushes the new worker onto unusedWorkers immediately before it finishes loading.
+          // Pop it until its ready callback fires so no stream thread receives a half-loaded worker.
+          if (!callbackFired && PThread.unusedWorkers.length > beforeLen) {
+            worker = PThread.unusedWorkers.pop();
+          }
+          return;
+        } catch (error) {
+          if (PThread.unusedWorkers.length > beforeLen) {
+            PThread.unusedWorkers.pop();
+          }
+          console.warn('%c[index.js, fillThreadPool]', 'color: green;',
+            'Warning: Failed to load the threads of the module, so a stream creates the missing ones itself! Returned error was: ' + error);
+          missing = 0;
+          loading--;
+          isComplete = false;
+        }
+      }
+      if (loading === 0) {
+        threadPoolWaitTimedOut = false;
+        var elapsed = Math.round(((typeof performance !== 'undefined' && typeof performance.now === 'function')
+          ? performance.now()
+          : Date.now()) - startTime);
+        if (isComplete) {
+          console.log('%c[index.js, fillThreadPool]', 'color: green;',
+            'All ' + THREAD_POOL_SIZE + ' threads of the module are loaded, ' + elapsed + ' ms after the hosts showed.');
+        }
+        resolve(isComplete);
+      }
+    };
+    for (var i = Math.min(THREAD_POOL_PARALLEL_LOADS, missing); i > 0; i--) {
+      loadNext();
+    }
+  });
+  return threadPoolFill;
+}
+
+// Wait up to THREAD_POOL_WAIT_TIMEOUT_MS (5 s) for the lazy worker pool before starting a stream.
+// If a previous wait already timed out and the pool still has not finished, skip stalling again.
+function waitForThreadPool() {
+  if (threadPoolWaitTimedOut) {
+    return Promise.resolve();
+  }
+  var nowFn = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+    ? function() { return performance.now(); }
+    : function() { return Date.now(); };
+  var waitStartTime = nowFn();
+  var timeoutId = null;
+  var timeout = new Promise(function(resolve) {
+    timeoutId = setTimeout(function() {
+      timeoutId = null;
+      resolve(null);
+    }, THREAD_POOL_WAIT_TIMEOUT_MS);
+  });
+  return Promise.race([fillThreadPool(), timeout]).then(function(isComplete) {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    var waitTime = Math.round(nowFn() - waitStartTime);
+    if (isComplete === null) {
+      threadPoolWaitTimedOut = true;
+      var loadedCount = (typeof PThread !== 'undefined' && PThread &&
+        Array.isArray(PThread.unusedWorkers) && Array.isArray(PThread.runningWorkers))
+        ? (PThread.unusedWorkers.length + PThread.runningWorkers.length)
+        : 0;
+      console.warn('%c[index.js, waitForThreadPool]', 'color: green;',
+        'Warning: Only ' + loadedCount + ' of ' + THREAD_POOL_SIZE + ' threads of the module are loaded after ' + waitTime + ' ms, so the stream starts without the others.');
+    } else if (waitTime >= THREAD_POOL_LOGGED_WAIT_MS) {
+      console.log('%c[index.js, waitForThreadPool]', 'color: green;',
+        'The start of the stream waited ' + waitTime + ' ms for the threads of the module.');
+    }
+  });
+}
+
+// Re-read ServerCodecModeSupport right after launch/resume succeeds (bounded by CODEC_MODES_REFRESH_TIMEOUT_MS)
+// because Sunshine/Apollo may have just brought up a virtual display and re-probed 10-bit/AV1/HEVC encoders.
+function refreshCodecModesBeforeStream(host) {
+  var previousModes = normalizeCodecModes(host ? host.serverCodecModeSupport : 0);
+  if (!host || typeof host.refreshServerInfo !== 'function') {
+    return Promise.resolve(previousModes);
+  }
+  var timeoutId = null;
+  var timeout = new Promise(function(resolve) {
+    timeoutId = setTimeout(function() {
+      timeoutId = null;
+      resolve(false);
+    }, CODEC_MODES_REFRESH_TIMEOUT_MS);
+  });
+  var refreshPromise;
+  try {
+    refreshPromise = Promise.resolve(host.refreshServerInfo());
+  } catch (syncError) {
+    clearTimeout(timeoutId);
+    console.warn('%c[index.js, refreshCodecModesBeforeStream]', 'color: green;',
+      'Warning: Failed to start server info refresh before the stream! Returned error was: ' + syncError);
+    return Promise.resolve(previousModes);
+  }
+  var refresh = refreshPromise.then(function() {
+    return true;
+  }, function(failedRefreshInfo) {
+    console.warn('%c[index.js, refreshCodecModesBeforeStream]', 'color: green;',
+      'Warning: Failed to refresh the server info before the stream! Returned error was: ' + failedRefreshInfo);
+    return false;
+  });
+  return Promise.race([refresh, timeout]).then(function(refreshed) {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    if (!refreshed) {
+      console.warn('%c[index.js, refreshCodecModesBeforeStream]', 'color: green;',
+        'Warning: Using the earlier codec modes of the host: ' + previousModes);
+      return previousModes;
+    }
+    var refreshedModes = normalizeCodecModes(host.serverCodecModeSupport);
+    console.log('%c[index.js, refreshCodecModesBeforeStream]', 'color: green;',
+      'Codec modes of the host for this stream: ' + refreshedModes);
+    return refreshedModes;
+  });
+}
+
+function prepareStreamStart(host) {
+  var threads = waitForThreadPool();
+  return refreshCodecModesBeforeStream(host).then(function(codecModes) {
+    return threads.then(function() {
+      return normalizeCodecModes(codecModes);
+    });
+  });
+}
+
+function onControlStreamConnected() {
+  if (isInGame === true) {
+    streamControlConnected = true;
+    streamLaunchAnsweredAt = 0;
+    if (streamLaunchHost && streamLaunchHost.serverUid) {
+      delete hostStartHeldUntil[streamLaunchHost.serverUid];
+    }
+  }
+}
+
+function onStreamTerminatedBeforeLeave(errorCode) {
+  if (!streamControlConnected && streamLaunchAnsweredAt > 0 && streamLaunchHost && streamLaunchHost.serverUid) {
+    if (errorCode !== -300) {
+      hostStartHeldUntil[streamLaunchHost.serverUid] = streamLaunchAnsweredAt + HOST_START_HOLD_MS;
+    }
+  }
+}
+
+function clearStreamRetryTimer() {
+  if (streamRetryTimer !== null) {
+    clearTimeout(streamRetryTimer);
+    streamRetryTimer = null;
+  }
+}
+
+function isStreamStartPending() {
+  return streamRetryTimer !== null || streamLaunchPending === true;
+}
+
+function resetStreamLoadingUi() {
+  if (typeof nativeStreamStartSent !== 'undefined') {
+    nativeStreamStartSent = false;
+  }
+  if (typeof stopLaunchScreenGamepadCancel === 'function') {
+    stopLaunchScreenGamepadCancel();
+  }
+  if (typeof setTvScreenSaver === 'function') {
+    setTvScreenSaver(true);
+  }
+  if (typeof VolumeControl !== 'undefined' && VolumeControl && typeof VolumeControl.stop === 'function') {
+    VolumeControl.stop();
+  }
+  if (typeof LagWatch !== 'undefined' && LagWatch && typeof LagWatch.stop === 'function') {
+    LagWatch.stop();
+  }
+  if (typeof hideVolumeBar === 'function') {
+    hideVolumeBar();
+  }
+  if (typeof stopHostHardwareMetricsPolling === 'function') {
+    stopHostHardwareMetricsPolling();
+  }
+  $('#connection-warnings, #performance-stats').css('display', 'none');
+  $('#listener').removeClass('fullscreen');
+  $('#loadingSpinner').css('display', 'none');
+  $('#loadingSpinnerMessage').text('');
+  $('body').css('background', '');
+  $('#wasm_module').css('display', 'none');
+}
+
+function cancelPendingStreamRetry(stayInCurrentView) {
+  var hasSettingsRestart = (typeof settingsRestartTimer !== 'undefined' && settingsRestartTimer !== null) ||
+    (typeof pendingStreamRestart !== 'undefined' && !!pendingStreamRestart);
+  if (streamRetryTimer === null && !hasSettingsRestart && !streamLaunchPending) {
+    return false;
+  }
+  clearStreamRetryTimer();
+  if (typeof settingsRestartTimer !== 'undefined' && settingsRestartTimer !== null) {
+    clearTimeout(settingsRestartTimer);
+    settingsRestartTimer = null;
+  }
+  if (typeof pendingStreamRestart !== 'undefined') {
+    pendingStreamRestart = null;
+  }
+  streamLaunchPending = false;
+  streamLaunchId++;
+  isInGame = false;
+  if (typeof stopAudioScheduler === 'function') {
+    stopAudioScheduler();
+  }
+  if (typeof rumbleThrottle !== 'undefined' && rumbleThrottle && typeof rumbleThrottle.stopAll === 'function') {
+    rumbleThrottle.stopAll();
+  }
+  resetStreamLoadingUi();
+  if (!stayInCurrentView) {
+    var host = streamLaunchHost || api;
+    if (host) {
+      showApps(host).then(function() {
+        Navigation.switch();
+        if (!window.isDialogOpen) {
+          Navigation.change(Views.Apps);
+        }
+      }, handleShowAppsNavigationFailure);
+    }
+  }
+  return true;
+}
+
+function endStreamRestart(restartKind, reason) {
+  console.warn('%c[index.js, endStreamRestart]', 'color: green;', 'Warning: Stream restart aborted: ' + reason);
+  clearStreamRetryTimer();
+  if (typeof settingsRestartTimer !== 'undefined' && settingsRestartTimer !== null) {
+    clearTimeout(settingsRestartTimer);
+    settingsRestartTimer = null;
+  }
+  if (typeof pendingStreamRestart !== 'undefined') {
+    pendingStreamRestart = null;
+  }
+  streamLaunchPending = false;
+  streamLaunchId++;
+  isInGame = false;
+  if (typeof stopAudioScheduler === 'function') {
+    stopAudioScheduler();
+  }
+  if (typeof rumbleThrottle !== 'undefined' && rumbleThrottle && typeof rumbleThrottle.stopAll === 'function') {
+    rumbleThrottle.stopAll();
+  }
+  resetStreamLoadingUi();
+  if (restartKind === 'settings') {
+    snackbarLogLong('Unable to resume %1$s with the new bitrate. Start it again from the app list.', streamLaunchAppTitle || '');
+  } else if (restartKind === 'heldStart') {
+    snackbarLogLong('The PC is still holding an earlier start, e.g. from another device. Wait a few seconds and start again.');
+  } else {
+    snackbarLogLong('No video received from host. Check the host PC\'s firewall and port forwarding rules.');
+  }
+  var host = streamLaunchHost || api;
+  if (host) {
+    showApps(host).then(function() {
+      Navigation.switch();
+      if (!window.isDialogOpen) {
+        Navigation.change(Views.Apps);
+      }
+    }, handleShowAppsNavigationFailure);
+  }
+}
+
+function handleRejectedStartRequest(host, launchId, isRestart, restartKind, error) {
+  if (launchId !== streamLaunchId) {
+    return;
+  }
+  streamLaunchPending = false;
+  if (isRestart) {
+    endStreamRestart(restartKind, 'startRequest rejected: ' + error);
+    return;
+  }
+  isInGame = false;
+  if (typeof stopAudioScheduler === 'function') {
+    stopAudioScheduler();
+  }
+  resetStreamLoadingUi();
+  snackbarLogLong('Connection terminated');
+  if (host) {
+    showApps(host).then(function() {
+      Navigation.switch();
+      if (!window.isDialogOpen) {
+        Navigation.change(Views.Apps);
+      }
+    }, handleShowAppsNavigationFailure);
+  }
+}
+
+function retryStreamStart(restartKind) {
+  if (restartKind !== 'noVideo' && restartKind !== 'heldStart') {
+    return false;
+  }
+  if (!streamLaunchHost || streamLaunchAppId == null || streamRetried[restartKind]) {
+    return false;
+  }
+  streamRetried[restartKind] = true;
+  var host = streamLaunchHost;
+  var appID = streamLaunchAppId;
+  var launchId = streamLaunchId;
+  var delayMs = STREAM_RETRY_DELAY_MS;
+  if (restartKind === 'heldStart') {
+    var heldUntil = (host.serverUid && hostStartHeldUntil[host.serverUid]) || 0;
+    var remaining = heldUntil > Date.now() ? (heldUntil - Date.now()) : HOST_START_HOLD_MS;
+    delayMs = Math.max(STREAM_RETRY_DELAY_MS, Math.min(HOST_START_HOLD_MS, remaining));
+  }
+  console.warn('%c[index.js, retryStreamStart]', 'color: green;',
+    'Warning: Retrying stream start (' + restartKind + ') in ' + delayMs + ' ms.');
+  streamLaunchPending = true;
+  isInGame = true;
+  $('#connection-warnings, #performance-stats').text('');
+  $('#wasm_module').css('display', 'none');
+  $('body').css('background', '');
+  $('#loadingSpinner').css('display', 'inline-block');
+  $('#loadingSpinnerMessage').text(restartKind === 'heldStart'
+    ? t('Waiting for the PC to release the earlier start...')
+    : t('Starting %1$s...', streamLaunchAppTitle || host.hostname));
+  if (typeof watchLaunchScreenGamepadCancel === 'function') {
+    watchLaunchScreenGamepadCancel();
+  }
+  clearStreamRetryTimer();
+  streamRetryTimer = setTimeout(function() {
+    streamRetryTimer = null;
+    if (launchId !== streamLaunchId || isInGame !== true) {
+      streamLaunchPending = false;
+      return;
+    }
+    startGame(host, appID, restartKind);
+  }, delayMs);
+  return true;
+}
+
 // Start the given appID. If another app is running, offer to quit it. Otherwise, if the given app is already running, just resume it.
-function startGame(host, appID) {
+function startGame(host, appID, restartKind) {
+  var isRestart = !!restartKind;
   if (!host || !host.paired) {
     console.error('%c[index.js, startGame]', 'color: green;', 'Error: Attempted to start a game, but the host was not initialized properly! Host object: ', host);
     return;
   }
+  clearStreamRetryTimer();
+  if (settingsRestartTimer !== null) {
+    clearTimeout(settingsRestartTimer);
+    settingsRestartTimer = null;
+  }
+  pendingStreamRestart = null;
+  nativeStreamStartSent = false;
+  var launchId = ++streamLaunchId;
+  streamLaunchPending = true;
+  streamLaunchHost = host;
+  streamLaunchAppId = appID;
+  streamLaunchAnsweredAt = 0;
+  streamControlConnected = false;
+  if (typeof rejectedVideoTrack !== 'undefined') {
+    rejectedVideoTrack = null;
+  }
+  if (typeof streamCodecFallback !== 'undefined') {
+    streamCodecFallback = '';
+  }
+  if (!isRestart) {
+    streamRetried = {};
+    streamLaunchAppTitle = '';
+  } else {
+    streamRetried[restartKind] = true;
+  }
+
   localStorage.setItem('lastOpenedApp_' + host.serverUid, appID);
   startTimeline.begin();
 
   // Say right away that the press was understood. The spinner only appears after the server info
   // request below, which can take a moment on a slow network.
   var pressedTitle = $('#game-container-' + appID + ' .game-text').first().text() || host.hostname;
-  snackbarLog('Starting %1$s...', pressedTitle);
+  if (!isRestart) {
+    snackbarLog('Starting %1$s...', pressedTitle);
+  }
 
   // Start the audio scheduler of the Web Audio backend while we are still running inside the
   // handler of the key press that started the stream, because the audio context of a device
   // with an autoplay policy can only be created from a user gesture
   if (isWebAudioBackendSelected()) {
-    startAudioScheduler();
+    window._mlAudioClockSync = $('#audioClockSyncSwitch').parent().hasClass('is-checked');
+    if (isRestart && typeof _audContext !== 'undefined' && _audContext && typeof resetAudioSchedulerForRetry === 'function') {
+      resetAudioSchedulerForRetry();
+    } else {
+      startAudioScheduler();
+    }
   }
 
   // Refresh the server info, because the user might have quit the game
   host.refreshServerInfo().then(function(ret) {
+    if (launchId !== streamLaunchId) {
+      return;
+    }
     startTimeline.mark('server info');
     host.getAppById(appID).then(function(appToStart) {
+      if (launchId !== streamLaunchId) {
+        return;
+      }
       startTimeline.mark('app lookup');
       var matchesCurrentGame = (host.currentGame == appID)
         || Boolean(appToStart && appToStart.uuid && host.currentGameUuid && host.currentGameUuid === appToStart.uuid);
+      if (isRestart && (!appToStart || (host.currentGame != 0 && !matchesCurrentGame))) {
+        endStreamRestart(restartKind, 'app unavailable or another app is running on host');
+        return;
+      }
       if (host.currentGame != 0 && !matchesCurrentGame) {
         host.getAppById(host.currentGame).then(function(currentApp) {
+          if (launchId !== streamLaunchId) {
+            return;
+          }
+          streamLaunchPending = false;
           // Find the existing overlay and dialog elements
           var quitAppOverlay = document.querySelector('#quitAppDialogOverlay');
           var quitAppDialog = document.querySelector('#quitAppDialog');
@@ -3711,12 +5319,16 @@ function startGame(host, appID) {
           quitAppOverlay.style.display = 'flex';
           quitAppDialog.showModal();
           isDialogOpen = true;
+          Views.QuitAppDialog.defaultFocusCancel = false;
           Navigation.push(Views.QuitAppDialog);
 
           // Cancel the operation if the Cancel button is pressed
           $('#cancelQuitApp').off('click');
           $('#cancelQuitApp').on('click', function() {
             console.log('%c[index.js, startGame]', 'color: green;', 'Closing app dialog and returning.');
+            if (typeof stopAudioScheduler === 'function') {
+              stopAudioScheduler();
+            }
             quitAppOverlay.style.display = 'none';
             quitAppDialog.close();
             isDialogOpen = false;
@@ -3732,6 +5344,9 @@ function startGame(host, appID) {
               Navigation.change(Views.Apps);
               startGame(host, appID);
             }).catch(function(error) {
+              if (typeof stopAudioScheduler === 'function') {
+                stopAudioScheduler();
+              }
               console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to stop the running app before starting another!', error);
             });
             quitAppOverlay.style.display = 'none';
@@ -3742,6 +5357,13 @@ function startGame(host, appID) {
 
           return;
         }, function(failedCurrentApp) {
+          if (launchId !== streamLaunchId) {
+            return;
+          }
+          streamLaunchPending = false;
+          if (typeof stopAudioScheduler === 'function') {
+            stopAudioScheduler();
+          }
           console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to get the current running app from ' + host.hostname + '\n Returned error was: ' + failedCurrentApp + '!', '\n Host object: ' + '\n', host, '\n' + host.toString()); // Logging both object (for console) and toString-ed object (for text logs)
           return;
         });
@@ -3764,15 +5386,21 @@ function startGame(host, appID) {
       const flipXYfaceButtons = $('#flipXYfaceButtonsSwitch').parent().hasClass('is-checked') ? 1 : 0;
       var audioBackend = $('#selectAudioBackend').data('value').toString();
       var audioConfig = $('#selectAudio').data('value').toString();
+      var surroundQuality = ($('#selectSurroundQuality').data('value') || 'Efficient').toString();
+      const efficientSurround = surroundQuality !== 'High';
       const audioSync = $('#audioSyncSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const audioJitterMs = parseInt($('#jitterSlider').val());
+      const audioClockSync = $('#audioClockSyncSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const playHostAudio = $('#playHostAudioSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const decryptHostAudio = $('#decryptHostAudioSwitch').parent().hasClass('is-checked') ? 1 : 0;
+      const audioQos = $('#audioQosSwitch').parent().hasClass('is-checked') ? 1 : 0;
       var videoCodec = $('#selectCodec').data('value').toString();
       const hdrMode = $('#hdrModeSwitch').parent().hasClass('is-checked') ? 1 : 0;
+      const hdrMetadata = $('#hdrMetadataSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const sdr10Bit = $('#sdr10BitSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const fullRange = $('#fullRangeSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const gameMode = $('#gameModeSwitch').parent().hasClass('is-checked') ? 1 : 0;
+      const videoQos = $('#videoQosSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const disableWarnings = $('#disableWarningsSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const performanceStats = $('#performanceStatsSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const speculativeRfi = $('#speculativeRfiSwitch').parent().hasClass('is-checked') ? 1 : 0;
@@ -3781,9 +5409,15 @@ function startGame(host, appID) {
       const continuousAudio = $('#continuousAudioSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const gcPersist = $('#gcPersistSwitch').parent().hasClass('is-checked') ? 1 : 0;
       const psEmulation = $('#psEmulationSwitch').parent().hasClass('is-checked') ? 1 : 0;
-      const psGamepadMask = (psEmulation && typeof getPlayStationGamepadMask === 'function')
-        ? getPlayStationGamepadMask(gamepadMask)
-        : 0;
+      const controllerType = ($('#selectControllerType').data('value') || 'Auto').toString();
+      const controllerMappings = (typeof ButtonMapping !== 'undefined' && ButtonMapping && typeof ButtonMapping.getSerialized === 'function')
+        ? ButtonMapping.getSerialized()
+        : '';
+      const psGamepadMask = controllerType === 'PlayStation'
+        ? (psEmulation ? gamepadMask : 0)
+        : (controllerType === 'Xbox' || controllerType === 'Nintendo')
+          ? 0
+          : ((psEmulation && typeof getPlayStationGamepadMask === 'function') ? getPlayStationGamepadMask(gamepadMask) : 0);
       const launchOptions = {
         appUuid: (appToStart && appToStart.uuid) ? appToStart.uuid : '',
         psGamepadMask: psGamepadMask,
@@ -3804,16 +5438,21 @@ function startGame(host, appID) {
       '\n Mouse emulation: ' + mouseEmulation + 
       '\n Flip A/B face buttons: ' + flipABfaceButtons + 
       '\n Flip X/Y face buttons: ' + flipXYfaceButtons + 
-      '\n Audio backend: ' + audioBackend +
+      '\n Audio backend: ' + audioBackend + 
       '\n Audio configuration: ' + audioConfig + 
+      '\n Surround audio quality: ' + surroundQuality + 
       '\n Audio synchronization: ' + audioSync + 
       '\n Audio jitter buffer: ' + audioJitterMs + ' ms' +
+      '\n Audio clock sync: ' + audioClockSync +
       '\n Play host audio: ' + playHostAudio + 
       '\n Decrypt host audio: ' + decryptHostAudio + 
+      '\n Prioritize sound on Wi-Fi: ' + audioQos + 
       '\n Video codec: ' + videoCodec + 
       '\n Video HDR mode: ' + hdrMode + 
+      '\n HDR static metadata: ' + hdrMetadata + 
       '\n Full color range: ' + fullRange + 
       '\n Game Mode: ' + gameMode + 
+      '\n Prioritize picture on Wi-Fi: ' + videoQos + 
       '\n Disable connection warnings: ' + disableWarnings + 
       '\n Performance statistics: ' + performanceStats +
       '\n Experimental RFI recovery: ' + speculativeRfi);
@@ -3849,6 +5488,7 @@ function startGame(host, appID) {
       };
 
       // Shows a loading message to launch the application and start stream mode
+      streamLaunchAppTitle = appToStart.title;
       $('#loadingSpinnerMessage').text(t('Starting %1$s...', appToStart.title));
       showStreamMode();
 
@@ -3861,17 +5501,25 @@ function startGame(host, appID) {
           rikey, rikeyid, // Remote input key and key ID
           hdrMode, // Auto HDR video streaming
           playHostAudio, // Play audio on host and client device
-          0x030002, // Surround channel mask << 16 | Surround channel count
+          getSurroundAudioInfo(audioConfig), // Surround channel mask << 16 | Surround channel count
           gamepadMask, // Connect gamepad mask
           launchOptions
         ).then(function(launchResult) {
+          if (launchId !== streamLaunchId) {
+            return;
+          }
           startTimeline.mark('launch');
           $xml = $($.parseXML(launchResult.toString()));
           $root = $xml.find('root');
           var status_code = $root.attr('status_code');
           var status_message = $root.attr('status_message');
           if (status_code != 200) {
-            $('#loadingSpinnerMessage').text('');
+            streamLaunchPending = false;
+            isInGame = false;
+            if (typeof stopAudioScheduler === 'function') {
+              stopAudioScheduler();
+            }
+            resetStreamLoadingUi();
             snackbarLogLong('Error %1$s: %2$s', status_code, status_message);
             showApps(host).then(() => {
               // Scroll to the current game row
@@ -3882,22 +5530,55 @@ function startGame(host, appID) {
             return;
           }
           showLaunchClientWarning($root);
-          // Start stream request
-          beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
-            audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
-          sendMessage('startRequest', [
-            host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
-            host.appVersion, host.gfeVersion, $root.find('sessionUrl0').text().trim(), host.serverCodecModeSupport,
-            framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons,
-            audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
-            gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
-          ]).then(function() {
-            startTimeline.mark('native start');
+          if (!isRestart && typeof recordRecentAppLaunch === 'function') {
+            recordRecentAppLaunch(host, appToStart);
+          }
+          streamLaunchAnsweredAt = Date.now();
+          var sessionUrl = $root.find('sessionUrl0').text().trim();
+          // Wait for lazy WASM workers and fresh host codec modes before native stream start
+          prepareStreamStart(host).then(function(codecModes) {
+            if (launchId !== streamLaunchId) {
+              return;
+            }
+            beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
+              audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
+            nativeStreamStartSent = true;
+            sendNextControllerOptions(controllerType, controllerMappings);
+          sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround);
+            sendMessage('startRequest', [
+              host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
+              host.appVersion, host.gfeVersion, sessionUrl, codecModes,
+              framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons,
+              audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
+              gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
+            ]).then(function() {
+              if (launchId === streamLaunchId) {
+                streamLaunchPending = false;
+              }
+              startTimeline.mark('native start');
+            }, function(error) {
+              logDiagnostic('Stream start request was rejected: ' + error);
+              handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
+            });
           }, function(error) {
-            logDiagnostic('Stream start request was rejected: ' + error);
+            logDiagnostic('Stream preparation failed: ' + error);
+            handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
           });
         }, function(failedResumeApp) {
+          if (launchId !== streamLaunchId) {
+            return;
+          }
+          streamLaunchPending = false;
           console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to resume app with id: ' + appID + '\n Returned error was: ' + failedResumeApp + '!');
+          if (isRestart) {
+            endStreamRestart(restartKind, 'resume request failed: ' + failedResumeApp);
+            return;
+          }
+          isInGame = false;
+          if (typeof stopAudioScheduler === 'function') {
+            stopAudioScheduler();
+          }
+          resetStreamLoadingUi();
           snackbarLog('Failed to resume %1$s', appToStart.title);
           showApps(host).then(() => {
             // Scroll to the current game row
@@ -3917,22 +5598,30 @@ function startGame(host, appID) {
         rikey, rikeyid, // Remote input key and key ID
         hdrMode, // Auto HDR video streaming
         playHostAudio, // Play audio on host and client device
-        0x030002, // Surround channel mask << 16 | Surround channel count
+        getSurroundAudioInfo(audioConfig), // Surround channel mask << 16 | Surround channel count
         gamepadMask, // Connect gamepad mask
         launchOptions
       ).then(function(launchResult) {
+        if (launchId !== streamLaunchId) {
+          return;
+        }
         startTimeline.mark('launch');
         $xml = $($.parseXML(launchResult.toString()));
         $root = $xml.find('root');
         var status_code = $root.attr('status_code');
         var status_message = $root.attr('status_message');
         if (status_code != 200) {
+          streamLaunchPending = false;
+          isInGame = false;
+          if (typeof stopAudioScheduler === 'function') {
+            stopAudioScheduler();
+          }
           if (status_code == 4294967295 && status_message == 'Invalid') {
             // Special case handling an audio capture error which GFE doesn't provide any useful status message
             status_code = 418;
             status_message = t('Audio capture device is missing. Please reinstall the audio drivers.');
           }
-          $('#loadingSpinnerMessage').text('');
+          resetStreamLoadingUi();
           snackbarLogLong('Error %1$s: %2$s', status_code, status_message);
           showApps(host).then(() => {
             // Scroll to the current game row
@@ -3943,22 +5632,55 @@ function startGame(host, appID) {
           return;
         }
         showLaunchClientWarning($root);
-        // Start stream request
-        beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
-          audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
-        sendMessage('startRequest', [
-          host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
-          host.appVersion, host.gfeVersion, $root.find('sessionUrl0').text().trim(), host.serverCodecModeSupport,
-          framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons,
-          audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
-          gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
-        ]).then(function() {
-          startTimeline.mark('native start');
+        if (!isRestart && typeof recordRecentAppLaunch === 'function') {
+          recordRecentAppLaunch(host, appToStart);
+        }
+        streamLaunchAnsweredAt = Date.now();
+        var sessionUrl = $root.find('sessionUrl0').text().trim();
+        // Wait for lazy WASM workers and fresh host codec modes before native stream start
+        prepareStreamStart(host).then(function(codecModes) {
+          if (launchId !== streamLaunchId) {
+            return;
+          }
+          beginDiagnosticStreamSession(host, streamWidth, streamHeight, frameRate, bitrate, framePacing,
+            audioBackend, audioConfig, audioSync, audioJitterMs, videoCodec, speculativeRfi);
+          nativeStreamStartSent = true;
+          sendNextControllerOptions(controllerType, controllerMappings);
+          sendNextStreamOptions(videoQos, audioQos, hdrMetadata, efficientSurround);
+          sendMessage('startRequest', [
+            host.address, host.httpPort, streamWidth, streamHeight, frameRate, bitrate.toString(), rikey, rikeyid.toString(),
+            host.appVersion, host.gfeVersion, sessionUrl, codecModes,
+            framePacing, optimizeGames, rumbleFeedback, mouseEmulation, flipABfaceButtons, flipXYfaceButtons,
+            audioBackend, audioConfig, audioSync, audioJitterMs, playHostAudio, decryptHostAudio, videoCodec, hdrMode, fullRange,
+            gameMode, disableWarnings, performanceStats, speculativeRfi, sdr10Bit
+          ]).then(function() {
+            if (launchId === streamLaunchId) {
+              streamLaunchPending = false;
+            }
+            startTimeline.mark('native start');
+          }, function(error) {
+            logDiagnostic('Stream start request was rejected: ' + error);
+            handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
+          });
         }, function(error) {
-          logDiagnostic('Stream start request was rejected: ' + error);
+          logDiagnostic('Stream preparation failed: ' + error);
+          handleRejectedStartRequest(host, launchId, isRestart, restartKind, error);
         });
       }, function(failedLaunchApp) {
+        if (launchId !== streamLaunchId) {
+          return;
+        }
+        streamLaunchPending = false;
         console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to launch app with id: ' + appID + '\n Returned error was: ' + failedLaunchApp + '!');
+        if (isRestart) {
+          endStreamRestart(restartKind, 'launch request failed: ' + failedLaunchApp);
+          return;
+        }
+        isInGame = false;
+        if (typeof stopAudioScheduler === 'function') {
+          stopAudioScheduler();
+        }
+        resetStreamLoadingUi();
         snackbarLog('Failed to launch %1$s', appToStart.title);
         showApps(host).then(() => {
           // Scroll to the current game row
@@ -3968,9 +5690,28 @@ function startGame(host, appID) {
         }, handleShowAppsNavigationFailure);
         return;
       });
+    }, function(failedAppLookup) {
+      if (launchId !== streamLaunchId) {
+        return;
+      }
+      streamLaunchPending = false;
+      if (isRestart) {
+        endStreamRestart(restartKind, 'app lookup failed: ' + failedAppLookup);
+      } else if (typeof stopAudioScheduler === 'function') {
+        stopAudioScheduler();
+      }
     });
   }, function(failedRefreshInfo) {
+    if (launchId !== streamLaunchId) {
+      return;
+    }
+    streamLaunchPending = false;
     console.error('%c[index.js, startGame]', 'color: green;', 'Error: Failed to refresh server info! Returned error was: ' + failedRefreshInfo + ' and failed server was: ' + '\n', host, '\n' + host.toString()); // Logging both object (for console) and toString-ed object (for text logs)
+    if (isRestart) {
+      endStreamRestart(restartKind, 'server info refresh failed: ' + failedRefreshInfo);
+    } else if (typeof stopAudioScheduler === 'function') {
+      stopAudioScheduler();
+    }
   });
 }
 
@@ -4238,17 +5979,17 @@ function saveFramerate() {
 }
 
 function warnResolutionFramerate() {
-  var chosenResolutionWidth = $('#selectResolution').data('value').split(':')[0];
-  var chosenResolutionHeight = $('#selectResolution').data('value').split(':')[1];
-  var chosenFramerate = $('#selectFramerate').data('value');
+  var chosenResolutionWidth = parseInt($('#selectResolution').data('value').split(':')[0], 10);
+  var chosenResolutionHeight = parseInt($('#selectResolution').data('value').split(':')[1], 10);
+  var chosenFramerate = parseInt($('#selectFramerate').data('value'), 10);
 
   // Video resolution and frame rate warning
-  if (!resFpsWarning && chosenResolutionWidth > '1920' && chosenResolutionHeight > '1080' && chosenFramerate > '60') {
+  if (!resFpsWarning && chosenResolutionWidth > 1920 && chosenResolutionHeight > 1080 && chosenFramerate > 60) {
     // Warn only if video resolution is greater than 1080p and frame rate is greater than 60 FPS
     snackbarLogLong('Warning: This resolution and frame rate may not perform well on lower-end devices or slower connections!');
     // Set flag for video resolution and frame rate warning
     resFpsWarning = true;
-  } else if (resFpsWarning && (chosenResolutionWidth <= '1920' || chosenResolutionHeight <= '1080' || chosenFramerate <= '60')) {
+  } else if (resFpsWarning && (chosenResolutionWidth <= 1920 || chosenResolutionHeight <= 1080 || chosenFramerate <= 60)) {
     // Reset the flag for video resolution and frame rate warning if the condition goes back to normal (1080p and 60 FPS)
     resFpsWarning = false;
   }
@@ -4325,6 +6066,16 @@ function standardBitratePresets() {
     } else if (frameRate === '120') { // 120 FPS
       $('#bitrateSlider')[0].MaterialSlider.change('60');
     }
+  } else if (res === '3200:1800') { // 1800p
+    if (frameRate === '30') { // 30 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('30');
+    } else if (frameRate === '60') { // 60 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('60');
+    } else if (frameRate === '90') { // 90 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('80');
+    } else if (frameRate === '120') { // 120 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('100');
+    }
   } else if (res === '3840:2160') { // 2160p
     if (frameRate === '30') { // 30 FPS
       $('#bitrateSlider')[0].MaterialSlider.change('40');
@@ -4368,12 +6119,15 @@ function optimizeBitratePresets() {
   var finalBitrate = Math.round(baseBitrate * codecMultiplier);
 
   // Apply the default bitrate value in case of invalid calculation
-  if (finalBitrate <= 0) {
-    finalBitrate = 10;
+  if (!isFinite(finalBitrate) || finalBitrate <= 0) {
+    finalBitrate = 10000;
   }
 
+  // Clamp to the slider range (0.5 - 250 Mbps)
+  var sliderMbps = Math.max(0.5, Math.min(250, finalBitrate / 1000));
+
   // Set the bitrate slider value based on the calculated optimized bitrate
-  $('#bitrateSlider')[0].MaterialSlider.change(finalBitrate / 1000);
+  $('#bitrateSlider')[0].MaterialSlider.change(sliderMbps);
 
   // Update the bitrate value
   saveBitrate();
@@ -4407,25 +6161,27 @@ function saveIpAddressFieldMode() {
 }
 
 function saveSortAppsList() {
-  setTimeout(() => {
-    const chosenSortAppsList = $('#sortAppsListSwitch').parent().hasClass('is-checked');
-    console.log('%c[index.js, saveSortAppsList]', 'color: green;', 'Saving sort apps list state: ' + chosenSortAppsList);
-    storeData('sortAppsList', chosenSortAppsList, null);
+  var rawOrder = $(this).data('value');
+  var chosenOrder = typeof applyAppSortOrder === 'function'
+    ? applyAppSortOrder(rawOrder)
+    : (rawOrder === 'za' || rawOrder === 'recent' || rawOrder === 'host' ? rawOrder : 'az');
+  console.log('%c[index.js, saveSortAppsList]', 'color: green;', 'Saving sort apps list order: ' + chosenOrder);
+  storeData('sortAppsList', chosenOrder, null);
 
-    // Instantly update the Smart Hub Preview to reflect the new sort order
-    const sortOrder = chosenSortAppsList ? 'DESC' : 'ASC';
-    let updated = false;
-    Object.keys(_previewApps).forEach(function(serverUid) {
-      if (_previewApps[serverUid] && _previewApps[serverUid].apps) {
-        _previewApps[serverUid].apps = sortTitles(_previewApps[serverUid].apps, sortOrder);
-        updated = true;
-      }
-    });
-    if (updated) {
-      savePreviewApps();
-      updatePreviewData();
+  // Instantly update the Smart Hub Preview to reflect the new sort order and favorites
+  let updated = false;
+  Object.keys(_previewApps).forEach(function(serverUid) {
+    if (_previewApps[serverUid] && _previewApps[serverUid].apps) {
+      _previewApps[serverUid].apps = typeof orderHostApps === 'function'
+        ? orderHostApps(_previewApps[serverUid].apps, serverUid)
+        : sortTitles(_previewApps[serverUid].apps, chosenOrder === 'za' ? 'DESC' : 'ASC');
+      updated = true;
     }
-  }, 100);
+  });
+  if (updated) {
+    savePreviewApps();
+    updatePreviewData();
+  }
 }
 
 function saveOptimizeGames() {
@@ -4481,6 +6237,13 @@ function saveFlipXYfaceButtons() {
   }, 100);
 }
 
+function saveControllerType() {
+  var chosenType = $(this).data('value');
+  $('#selectControllerType').text($(this).text()).attr('data-value', chosenType).data('value', chosenType);
+  console.log('%c[index.js, saveControllerType]', 'color: green;', 'Saving controllerType value: ' + chosenType);
+  storeData('controllerType', chosenType, null);
+}
+
 function saveAudioBackend() {
   var chosenAudioBackend = $(this).data('value');
   $('#selectAudioBackend').text($(this).text()).attr('data-value', chosenAudioBackend).data('value', chosenAudioBackend);
@@ -4498,21 +6261,30 @@ function updateAudioBackendSettings() {
   if (isAudioOutputDisabled()) {
     // Neither setting applies when the audio stream is discarded
     $('#audioConfigOption').hide();
+    $('#surroundQualityOption').hide();
     $('#audioSyncOption').hide();
     $('#audioJitterOption').hide();
+    $('#audioClockSyncOption').hide();
     $('#decryptHostAudioOption').hide();
   } else {
-    // These two settings apply to all active backends, so show them normally
+    // These settings apply to all active backends
     $('#audioConfigOption').show();
     $('#decryptHostAudioOption').show();
+    if (isSurroundAudioSelected()) {
+      $('#surroundQualityOption').show();
+    } else {
+      $('#surroundQualityOption').hide();
+    }
     // Check which backend is selected and show the appropriate setting for that backend
     if (isWebAudioBackendSelected()) {
       // The Web Audio backend schedules the audio itself using the jitter buffer
       $('#audioSyncOption').hide();
       $('#audioJitterOption').show();
+      $('#audioClockSyncOption').show();
     } else {
       // The EMSS backend drops audio packets to stay in sync instead of buffering them
       $('#audioJitterOption').hide();
+      $('#audioClockSyncOption').hide();
       $('#audioSyncOption').show();
     }
   }
@@ -4521,6 +6293,12 @@ function updateAudioBackendSettings() {
 // Check whether the Web Audio backend is the currently selected audio backend
 function isWebAudioBackendSelected() {
   return $('#selectAudioBackend').data('value') === 'WebAudio';
+}
+
+// Check whether 5.1 or 7.1 surround audio is currently selected
+function isSurroundAudioSelected() {
+  var cfg = $('#selectAudio').data('value');
+  return cfg === '51Surround' || cfg === '71Surround';
 }
 
 // Check whether the audio output is disabled in the audio backend setting
@@ -4533,9 +6311,25 @@ function saveAudioConfiguration() {
   $('#selectAudio').text($(this).text()).attr('data-value', chosenAudioConfig).data('value', chosenAudioConfig);
   console.log('%c[index.js, saveAudioConfiguration]', 'color: green;', 'Saving audioConfig value: ' + chosenAudioConfig);
   storeData('audioConfig', chosenAudioConfig, null);
+  updateAudioBackendSettings();
 
   // Trigger warning check after changing audio configuration
   warnAudioConfiguration();
+}
+
+function saveSurroundQuality() {
+  var chosenQuality = $(this).data('value');
+  $('#selectSurroundQuality').text($(this).text()).attr('data-value', chosenQuality).data('value', chosenQuality);
+  console.log('%c[index.js, saveSurroundQuality]', 'color: green;', 'Saving surroundQuality value: ' + chosenQuality);
+  storeData('surroundQuality', chosenQuality, null);
+}
+
+function saveAudioClockSync() {
+  setTimeout(() => {
+    const chosenClockSync = $('#audioClockSyncSwitch').parent().hasClass('is-checked');
+    console.log('%c[index.js, saveAudioClockSync]', 'color: green;', 'Saving audio clock sync state: ' + chosenClockSync);
+    storeData('audioClockSync', chosenClockSync, null);
+  }, 100);
 }
 
 function warnAudioConfiguration() {
@@ -4587,6 +6381,22 @@ function saveDecryptHostAudio() {
       // Show a warning message when enabling decrypt host audio
       snackbarLogLong('Warning: Enable this only for Wolf or Punktfunk-style hosts, and leave it disabled for Sunshine or GameStream hosts to avoid audio streaming issues!');
     }
+  }, 100);
+}
+
+function saveAudioQos() {
+  setTimeout(() => {
+    const chosenAudioQos = $('#audioQosSwitch').parent().hasClass('is-checked');
+    console.log('%c[index.js, saveAudioQos]', 'color: green;', 'Saving prioritize sound on Wi-Fi state: ' + chosenAudioQos);
+    storeData('audioQos', chosenAudioQos, null);
+  }, 100);
+}
+
+function saveVideoQos() {
+  setTimeout(() => {
+    const chosenVideoQos = $('#videoQosSwitch').parent().hasClass('is-checked');
+    console.log('%c[index.js, saveVideoQos]', 'color: green;', 'Saving prioritize picture on Wi-Fi state: ' + chosenVideoQos);
+    storeData('videoQos', chosenVideoQos, null);
   }, 100);
 }
 
@@ -4684,6 +6494,14 @@ function updateHdrMode() {
     if ($('#optimizeBitrateSwitch').prop('checked')) {
       optimizeBitratePresets();
     }
+  }, 100);
+}
+
+function saveHdrMetadata() {
+  setTimeout(() => {
+    const chosenHdrMetadata = $('#hdrMetadataSwitch').parent().hasClass('is-checked');
+    console.log('%c[index.js, saveHdrMetadata]', 'color: green;', 'Saving HDR static metadata state: ' + chosenHdrMetadata);
+    storeData('hdrMetadata', chosenHdrMetadata, null);
   }, 100);
 }
 
@@ -4853,6 +6671,9 @@ function saveDisableWarnings() {
 function savePerformanceStats() {
   setTimeout(() => {
     const chosenPerformanceStats = $('#performanceStatsSwitch').parent().hasClass('is-checked');
+    if (typeof currentPerformanceStatsLevel !== 'undefined') {
+      currentPerformanceStatsLevel = chosenPerformanceStats ? (currentPerformanceStatsLevel || 2) : 0;
+    }
     console.log('%c[index.js, savePerformanceStats]', 'color: green;', 'Saving performance stats state: ' + chosenPerformanceStats);
     storeData('performanceStats', chosenPerformanceStats, null);
   }, 100);
@@ -4889,9 +6710,24 @@ function restoreDefaultsSettingsValues() {
   document.querySelector('#ipAddressFieldModeBtn').MaterialSwitch.off();
   storeData('ipAddressFieldMode', defaultIpAddressFieldMode, null);
 
-  const defaultSortAppsList = false;
-  document.querySelector('#sortAppsListBtn').MaterialSwitch.off();
+  const defaultSortAppsList = 'az';
+  if (typeof applyAppSortOrder === 'function') {
+    applyAppSortOrder(defaultSortAppsList);
+  }
   storeData('sortAppsList', defaultSortAppsList, null);
+  if (typeof _previewApps !== 'undefined' && _previewApps && typeof orderHostApps === 'function') {
+    let previewReordered = false;
+    Object.keys(_previewApps).forEach(function(serverUid) {
+      if (_previewApps[serverUid] && _previewApps[serverUid].apps) {
+        _previewApps[serverUid].apps = orderHostApps(_previewApps[serverUid].apps, serverUid);
+        previewReordered = true;
+      }
+    });
+    if (previewReordered) {
+      if (typeof savePreviewApps === 'function') savePreviewApps();
+      if (typeof updatePreviewData === 'function') updatePreviewData();
+    }
+  }
 
   const defaultOptimizeGames = false;
   document.querySelector('#optimizeGamesBtn').MaterialSwitch.off();
@@ -4917,15 +6753,26 @@ function restoreDefaultsSettingsValues() {
   document.querySelector('#flipXYfaceButtonsBtn').MaterialSwitch.off();
   storeData('flipXYfaceButtons', defaultFlipXYfaceButtons, null);
 
+  const defaultControllerType = 'Auto';
+  $('#selectControllerType').text(typeof t === 'function' ? t('Auto') : 'Auto').attr('data-value', defaultControllerType).data('value', defaultControllerType);
+  storeData('controllerType', defaultControllerType, null);
+
+  if (typeof ButtonMapping !== 'undefined' && ButtonMapping) {
+    ButtonMapping.load(ButtonMapping.emptyMappings());
+    storeData('buttonMappings', ButtonMapping.emptyMappings(), null);
+  }
+
   const defaultAudioBackend = 'EMSS';
   $('#selectAudioBackend').text('EMSS').attr('data-value', defaultAudioBackend).data('value', defaultAudioBackend);
   storeData('audioBackend', defaultAudioBackend, null);
-  // Show the settings of the restored audio backend
-  updateAudioBackendSettings();
 
   const defaultAudioConfig = 'Stereo';
   $('#selectAudio').text('Stereo').attr('data-value', defaultAudioConfig).data('value', defaultAudioConfig);
   storeData('audioConfig', defaultAudioConfig, null);
+
+  const defaultSurroundQuality = 'Efficient';
+  $('#selectSurroundQuality').text(typeof t === 'function' ? t('Efficient') : 'Efficient').attr('data-value', defaultSurroundQuality).data('value', defaultSurroundQuality);
+  storeData('surroundQuality', defaultSurroundQuality, null);
 
   const defaultAudioSync = false;
   document.querySelector('#audioSyncBtn').MaterialSwitch.off();
@@ -4936,6 +6783,11 @@ function restoreDefaultsSettingsValues() {
   $('#jitterSlider')[0].MaterialSlider.change(defaultAudioJitter);
   storeData('audioJitter', defaultAudioJitter, null);
 
+  const defaultAudioClockSync = false;
+  document.querySelector('#audioClockSyncBtn').MaterialSwitch.off();
+  storeData('audioClockSync', defaultAudioClockSync, null);
+  updateAudioBackendSettings();
+
   const defaultPlayHostAudio = false;
   document.querySelector('#playHostAudioBtn').MaterialSwitch.off();
   storeData('playHostAudio', defaultPlayHostAudio, null);
@@ -4943,6 +6795,14 @@ function restoreDefaultsSettingsValues() {
   const defaultDecryptHostAudio = false;
   document.querySelector('#decryptHostAudioBtn').MaterialSwitch.off();
   storeData('decryptHostAudio', defaultDecryptHostAudio, null);
+
+  const defaultAudioQos = true;
+  document.querySelector('#audioQosBtn').MaterialSwitch.on();
+  storeData('audioQos', defaultAudioQos, null);
+
+  const defaultVideoQos = true;
+  document.querySelector('#videoQosBtn').MaterialSwitch.on();
+  storeData('videoQos', defaultVideoQos, null);
 
   const defaultVideoCodec = 'H264';
   $('#selectCodec').text('H.264').attr('data-value', defaultVideoCodec).data('value', defaultVideoCodec);
@@ -4956,6 +6816,10 @@ function restoreDefaultsSettingsValues() {
   } else {
     // Keep turned off and disabled for TVs that are not HDR compatible
   }
+
+  const defaultHdrMetadata = false;
+  document.querySelector('#hdrMetadataBtn').MaterialSwitch.off();
+  storeData('hdrMetadata', defaultHdrMetadata, null);
 
   const defaultFullRange = false;
   document.querySelector('#fullRangeBtn').MaterialSwitch.off();
@@ -4994,7 +6858,16 @@ function restoreDefaultsSettingsValues() {
 
   const defaultPerformanceStats = false;
   document.querySelector('#performanceStatsBtn').MaterialSwitch.off();
+  if (typeof currentPerformanceStatsLevel !== 'undefined') {
+    currentPerformanceStatsLevel = 0;
+  }
   storeData('performanceStats', defaultPerformanceStats, null);
+
+  const defaultStatsPosition = 'top-left';
+  if (typeof applyStatsPosition === 'function') {
+    applyStatsPosition(defaultStatsPosition);
+  }
+  storeData('statsPosition', defaultStatsPosition, null);
 
   const defaultSpeculativeRfi = false;
   document.querySelector('#speculativeRfiBtn').MaterialSwitch.off();
@@ -5182,12 +7055,8 @@ function loadUserDataCb() {
 
   console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored sortAppsList preferences.');
   getData('sortAppsList', function(previousValue) {
-    if (previousValue.sortAppsList == null) {
-      document.querySelector('#sortAppsListBtn').MaterialSwitch.off(); // Set the default state
-    } else if (previousValue.sortAppsList == false) {
-      document.querySelector('#sortAppsListBtn').MaterialSwitch.off();
-    } else {
-      document.querySelector('#sortAppsListBtn').MaterialSwitch.on();
+    if (typeof applyAppSortOrder === 'function') {
+      applyAppSortOrder(previousValue ? previousValue.sortAppsList : 'az');
     }
   });
 
@@ -5257,6 +7126,26 @@ function loadUserDataCb() {
     }
   });
 
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored controllerType preferences.');
+  getData('controllerType', function(previousValue) {
+    var ctype = previousValue.controllerType;
+    if (ctype !== 'Xbox' && ctype !== 'PlayStation' && ctype !== 'Nintendo') {
+      ctype = 'Auto';
+    }
+    $('.controllerTypeMenu li').each(function() {
+      if ($(this).data('value') === ctype) {
+        $('#selectControllerType').text($(this).text()).attr('data-value', ctype).data('value', ctype);
+      }
+    });
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored buttonMappings preferences.');
+  getData('buttonMappings', function(previousValue) {
+    if (typeof ButtonMapping !== 'undefined' && ButtonMapping && previousValue && previousValue.buttonMappings) {
+      ButtonMapping.load(previousValue.buttonMappings);
+    }
+  });
+
   console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored audioBackend preferences.');
   getData('audioBackend', function(previousValue) {
     if (previousValue.audioBackend != null) {
@@ -5281,6 +7170,18 @@ function loadUserDataCb() {
         }
       });
     }
+    updateAudioBackendSettings();
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored surroundQuality preferences.');
+  getData('surroundQuality', function(previousValue) {
+    var quality = (previousValue.surroundQuality === 'High' || previousValue.surroundQuality === 'Efficient')
+      ? previousValue.surroundQuality : 'Efficient';
+    $('.surroundQualityMenu li').each(function() {
+      if ($(this).data('value') === quality) {
+        $('#selectSurroundQuality').text($(this).text()).attr('data-value', quality).data('value', quality);
+      }
+    });
   });
 
   console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored audioSync preferences.');
@@ -5299,6 +7200,15 @@ function loadUserDataCb() {
     $('#jitterSlider')[0].MaterialSlider.change(previousValue.audioJitter != null ? previousValue.audioJitter : '100');
     // Update the audio jitter buffer field based on the given value
     $('#selectAudioJitter').html($('#jitterSlider').val() + ' ms');
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored audioClockSync preferences.');
+  getData('audioClockSync', function(previousValue) {
+    if (previousValue.audioClockSync === true) {
+      document.querySelector('#audioClockSyncBtn').MaterialSwitch.on();
+    } else {
+      document.querySelector('#audioClockSyncBtn').MaterialSwitch.off();
+    }
   });
 
   console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored playHostAudio preferences.');
@@ -5320,6 +7230,28 @@ function loadUserDataCb() {
       document.querySelector('#decryptHostAudioBtn').MaterialSwitch.off();
     } else {
       document.querySelector('#decryptHostAudioBtn').MaterialSwitch.on();
+    }
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored audioQos preferences.');
+  getData('audioQos', function(previousValue) {
+    if (previousValue.audioQos == null) {
+      document.querySelector('#audioQosBtn').MaterialSwitch.on(); // On by default
+    } else if (previousValue.audioQos == false) {
+      document.querySelector('#audioQosBtn').MaterialSwitch.off();
+    } else {
+      document.querySelector('#audioQosBtn').MaterialSwitch.on();
+    }
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored videoQos preferences.');
+  getData('videoQos', function(previousValue) {
+    if (previousValue.videoQos == null) {
+      document.querySelector('#videoQosBtn').MaterialSwitch.on(); // On by default
+    } else if (previousValue.videoQos == false) {
+      document.querySelector('#videoQosBtn').MaterialSwitch.off();
+    } else {
+      document.querySelector('#videoQosBtn').MaterialSwitch.on();
     }
   });
 
@@ -5348,6 +7280,18 @@ function loadUserDataCb() {
       document.querySelector('#hdrModeBtn').MaterialSwitch.off();
     } else {
       document.querySelector('#hdrModeBtn').MaterialSwitch.on();
+    }
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored hdrMetadata preferences.');
+  getData('hdrMetadata', function(previousValue) {
+    if (!isHdrCapable) {
+      document.querySelector('#hdrMetadataBtn').MaterialSwitch.off();
+      document.querySelector('#hdrMetadataBtn').MaterialSwitch.disable();
+    } else if (previousValue.hdrMetadata == null || previousValue.hdrMetadata == false) {
+      document.querySelector('#hdrMetadataBtn').MaterialSwitch.off(); // Off by default (experimental)
+    } else {
+      document.querySelector('#hdrMetadataBtn').MaterialSwitch.on();
     }
   });
 
@@ -5419,10 +7363,26 @@ function loadUserDataCb() {
   getData('performanceStats', function(previousValue) {
     if (previousValue.performanceStats == null) {
       document.querySelector('#performanceStatsBtn').MaterialSwitch.off(); // Set the default state
+      if (typeof currentPerformanceStatsLevel !== 'undefined') {
+        currentPerformanceStatsLevel = 0;
+      }
     } else if (previousValue.performanceStats == false) {
       document.querySelector('#performanceStatsBtn').MaterialSwitch.off();
+      if (typeof currentPerformanceStatsLevel !== 'undefined') {
+        currentPerformanceStatsLevel = 0;
+      }
     } else {
       document.querySelector('#performanceStatsBtn').MaterialSwitch.on();
+      if (typeof currentPerformanceStatsLevel !== 'undefined') {
+        currentPerformanceStatsLevel = 2;
+      }
+    }
+  });
+
+  console.log('%c[index.js, loadUserDataCb]', 'color: green;', 'Load stored statsPosition preferences.');
+  getData('statsPosition', function(previousValue) {
+    if (typeof applyStatsPosition === 'function') {
+      applyStatsPosition(previousValue ? previousValue.statsPosition : 'top-left');
     }
   });
 
@@ -5505,7 +7465,9 @@ function loadHTTPCerts() {
 function loadHTTPCertsCb() {
   console.log('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Load the HTTP certificate and unique ID if they are already available.');
   getData('cert', function(savedCert) {
-    if (savedCert.cert != null) { // We have a saved cert
+    if (savedCert && savedCert.cert &&
+        typeof savedCert.cert.cert === 'string' && savedCert.cert.cert &&
+        typeof savedCert.cert.privateKey === 'string' && savedCert.cert.privateKey) { // We have a valid saved cert
       pairingCert = savedCert.cert;
     }
 
@@ -5520,23 +7482,25 @@ function loadHTTPCertsCb() {
       if (!pairingCert) { // We couldn't load a cert. Let's attempt to generate a new one.
         console.warn('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Warning: Local certificate not found! Generating a new one...');
         sendMessage('makeCert', []).then(function(cert) {
+          if (!cert || !cert.cert || !cert.privateKey) {
+            throw new Error('Generated pairing certificate is incomplete');
+          }
           storeData('cert', cert, null);
           pairingCert = cert;
-          console.info('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Generated new certificate: ', cert);
-        }, function(failedCert) {
-          console.error('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Error: Failed to generate a new certificate! Returned error was: \n', failedCert + '!');
-        }).then(function(ret) {
-          sendMessage('httpInit', [pairingCert.cert, pairingCert.privateKey, myUniqueid]).then(function(ret) {
-            restoreUiAfterWasmLoad();
-          }, function(failedInit) {
-            console.error('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Error: Failed HTTP initialization! Returned error was: ', failedInit + '!');
-          });
+          console.info('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Generated new certificate.');
+          return sendMessage('httpInit', [pairingCert.cert, pairingCert.privateKey, myUniqueid]);
+        }).then(function() {
+          restoreUiAfterWasmLoad();
+        }, function(failedCertOrInit) {
+          console.error('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Error: Failed certificate generation or HTTP initialization! Returned error was: ', failedCertOrInit + '!');
+          $('#wasmSpinnerMessage').text(t('Moonlight could not create its pairing certificate. Please restart Moonlight.'));
         });
       } else {
         sendMessage('httpInit', [pairingCert.cert, pairingCert.privateKey, myUniqueid]).then(function(ret) {
           restoreUiAfterWasmLoad();
         }, function(failedInit) {
           console.error('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Error: Failed HTTP initialization! Returned error was: ', failedInit + '!');
+          $('#wasmSpinnerMessage').text(t('Moonlight could not create its pairing certificate. Please restart Moonlight.'));
         });
       }
 
@@ -5544,13 +7508,30 @@ function loadHTTPCertsCb() {
       getData('hosts', function(previousValue) {
         hosts = previousValue.hosts != null ? previousValue.hosts : {};
         for (var hostUID in hosts) { // Programmatically add each new host
+          if (!Object.prototype.hasOwnProperty.call(hosts, hostUID)) {
+            continue;
+          }
+          if ((typeof isValidServerUid === 'function' && !isValidServerUid(hostUID)) ||
+              !hosts[hostUID] || typeof hosts[hostUID] !== 'object') {
+            console.warn('%c[index.js, loadHTTPCertsCb]', 'color: green;', 'Warning: Skipping stored host with invalid server UID.');
+            delete hosts[hostUID];
+            continue;
+          }
           var revivedHost = new NvHTTP(hosts[hostUID].address, myUniqueid, hosts[hostUID].userEnteredAddress, hosts[hostUID].macAddress);
           Object.assign(revivedHost, hosts[hostUID]);
           revivedHost._memCachedApplist = null; // Prevent using the app list cache from a previous session
+          // Reset transient runtime fields so serialized null poll callbacks never stall future polling
+          revivedHost._pollCompletionCallbacks = [];
+          revivedHost._pollCount = 0;
+          revivedHost._consecutivePollFailures = 0;
+          revivedHost._pairingRequest = null;
+          revivedHost._pairingGeneration = 0;
+          revivedHost.currentGame = 0;
+          revivedHost.currentGameUuid = '';
           revivedHost.httpPort = hosts[hostUID].httpPort || ((hosts[hostUID].httpsPort || 47984) + 5);
           revivedHost.httpsPort = hosts[hostUID].httpsPort || (revivedHost.httpPort - 5);
           revivedHost.externalPort = hosts[hostUID].externalPort || revivedHost.httpPort;
-          revivedHost.serverUid = hosts[hostUID].serverUid;
+          revivedHost.serverUid = hostUID;
           revivedHost.externalIP = hosts[hostUID].externalIP;
           revivedHost.hostname = hosts[hostUID].hostname;
           revivedHost.ppkstr = hosts[hostUID].ppkstr;
@@ -5719,12 +7700,9 @@ function waitForHostAndNavigateToApp(serverUid, appId, appUuid) {
       // Host is online: check whether the requested app still exists
       host.getAppListWithCacheFlush().then(function(appList) {
         if (!isPreviewDeepLinkOperationCurrent(deepLinkGeneration, serverUid, host)) return;
-        // Find the existing switch element
-        const sortAppsListSwitch = document.getElementById('sortAppsListSwitch');
-        // Defines the sort order based on the state of the switch
-        const sortOrder = sortAppsListSwitch.checked ? 'DESC' : 'ASC';
-        // If game grid is populated, sort the app list
-        const sortedAppList = sortTitles(appList, sortOrder);
+        const sortedAppList = typeof orderHostApps === 'function'
+          ? orderHostApps(appList, serverUid)
+          : sortTitles(appList, 'ASC');
 
         if (_isSmartHubSupported) {
           // Preserve existing image paths from the previous preview cache
@@ -6015,9 +7993,9 @@ function syncPreviewAppsForHost(host, appList, forceUpdate) {
     return;
   }
 
-  var sortAppsListSwitch = document.getElementById('sortAppsListSwitch');
-  var sortOrder = (sortAppsListSwitch && sortAppsListSwitch.checked) ? 'DESC' : 'ASC';
-  var sortedAppList = sortTitles(appList, sortOrder);
+  var sortedAppList = typeof orderHostApps === 'function'
+    ? orderHostApps(appList, host.serverUid)
+    : sortTitles(appList, 'ASC');
   var existingEntry = _previewApps[host.serverUid];
   var oldApps = (existingEntry && existingEntry.apps) || [];
 
@@ -6148,6 +8126,9 @@ window.onload = onWindowLoad;
 // Log visibility changes and stop an active stream when the app goes to the background to prevent TV resource issues
 document.addEventListener('visibilitychange', function() {
   var isHidden = document.visibilityState === 'hidden';
+  if (typeof Module !== 'undefined' && Module && typeof Module.setPageHidden === 'function') {
+    Module.setPageHidden(isHidden);
+  }
   var details = 'Page visibility changed to ' + document.visibilityState + ' (stream active: ' + isInGame + ')';
 
   // Record when the page becomes hidden
@@ -6165,13 +8146,21 @@ document.addEventListener('visibilitychange', function() {
   // Check if the page becomes hidden while a stream session is active
   if (isHidden && isInGame === true) {
     console.log('%c[index.js, visibilitychange]', 'color: green;', 'Stopping the stream session because Moonlight went to the background.');
-    try {
-      // Stop the stream to prevent background video decoding and network usage
-      Module.stopStream();
+    if (cancelPendingStreamRetry(false)) {
       wasStreamStoppedInBackground = true;
-    } catch (error) {
-      console.error('%c[index.js, visibilitychange]', 'color: green;', 'Error: Failed to stop the stream session: ' + error);
+    } else {
+      try {
+        // Stop the stream to prevent background video decoding and network usage
+        Module.stopStream();
+        wasStreamStoppedInBackground = true;
+      } catch (error) {
+        console.error('%c[index.js, visibilitychange]', 'color: green;', 'Error: Failed to stop the stream session: ' + error);
+        setTvScreenSaver(true);
+      }
     }
+  } else if (isHidden && isStreamStartPending()) {
+    cancelPendingStreamRetry(false);
+    wasStreamStoppedInBackground = true;
   } else if (!isHidden && wasStreamStoppedInBackground) {
     // Notify the user that they can resume the game
     wasStreamStoppedInBackground = false;

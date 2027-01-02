@@ -1289,9 +1289,40 @@ const Views = {
       unmark(this.view.current());
     },
   },
+  SelectSortAppsListMenu: {
+    isActive: () => isPopupMenuActive('sortAppsListMenu'),
+    view: new ListView(() =>
+      document.getElementById('sortAppsListMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectSortAppsList'), 250);
+    },
+    back: function() {
+      closeActiveVisibleMenu();
+      focusElement('selectSortAppsList');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
   HostSettings: {
     view: new ListView(() => [
-      'sortAppsListBtn',
+      'selectSortAppsList',
       'optimizeGamesBtn',
       'quitAppAfterBtn',
       'removeAllHostsBtn'
@@ -1337,7 +1368,10 @@ const Views = {
       'flipABfaceButtonsBtn',
       'flipXYfaceButtonsBtn',
       'psEmulationBtn',
-      'gcPersistBtn'
+      'gcPersistBtn',
+      'selectControllerType',
+      'buttonMappingBtn',
+      'inputTestBtn'
     ]),
     up: function() {
       this.view.prevOption();
@@ -1373,17 +1407,65 @@ const Views = {
       unmark(this.view.current());
     },
   },
+  SelectControllerTypeMenu: {
+    isActive: () => isPopupMenuActive('controllerTypeMenu'),
+    view: new ListView(() =>
+      document.getElementById('controllerTypeMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectControllerType'), 250);
+    },
+    back: function() {
+      closePopupMenu('selectControllerType');
+      closeActiveVisibleMenu();
+      focusElement('selectControllerType');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
+  ButtonMappingPanel: {
+    isActive: () => typeof ButtonMapping !== 'undefined' && ButtonMapping.isOpen(),
+    up: function() { ButtonMapping.move(-1); },
+    down: function() { ButtonMapping.move(1); },
+    left: function() { ButtonMapping.stepValue(-1); },
+    right: function() { ButtonMapping.stepValue(1); },
+    accept: function() { ButtonMapping.accept(); },
+    back: function() { ButtonMapping.back(); },
+    press: function() {},
+    switch: function() {},
+    enter: function() {},
+    leave: function() {},
+  },
   AudioSettings: {
     view: new ListView(() => [
       'selectAudioBackend',
       isAudioOutputDisabled() ? null : 'selectAudio',
+      isAudioOutputDisabled() || !isSurroundAudioSelected() ? null : 'selectSurroundQuality',
       // At most one of these settings is shown at a time, as each one belongs to a single backend,
       // and neither is shown when the audio output is disabled
       isAudioOutputDisabled() ? null : isWebAudioBackendSelected() ? 'selectAudioJitter' : 'audioSyncBtn',
+      isAudioOutputDisabled() || !isWebAudioBackendSelected() ? null : 'audioClockSyncBtn',
       'playHostAudioBtn',
       isAudioOutputDisabled() ? null : 'decryptHostAudioBtn',
       'volumeBarBtn',
-      'continuousAudioBtn'
+      'continuousAudioBtn',
+      'audioQosBtn'
     ].filter(Boolean)),
     up: function() {
       this.view.prevOption();
@@ -1483,6 +1565,38 @@ const Views = {
       unmark(this.view.current());
     },
   },
+  SelectSurroundQualityMenu: {
+    isActive: () => isPopupMenuActive('surroundQualityMenu'),
+    view: new ListView(() =>
+      document.getElementById('surroundQualityMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectSurroundQuality'), 250);
+    },
+    back: function() {
+      closePopupMenu('selectSurroundQuality');
+      closeActiveVisibleMenu();
+      focusElement('selectSurroundQuality');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
   SelectAudioJitterMenu: {
     isActive: () => isPopupMenuActive('audioJitterMenu'),
     view: new ListView(() =>
@@ -1522,11 +1636,13 @@ const Views = {
     view: new ListView(() => [
       'selectCodec',
       'hdrModeBtn',
+      'hdrMetadataBtn',
       'sdr10BitBtn',
       'fullRangeBtn',
       'gameModeBtn',
       'selectVirtualDisplay',
-      'selectScaleFactor'
+      'selectScaleFactor',
+      'videoQosBtn'
     ].filter((id) => !isSettingRowHidden(id))),
     up: function() {
       this.view.prevOption();
@@ -1658,12 +1774,44 @@ const Views = {
       unmark(this.view.current());
     },
   },
+  SelectStatsPositionMenu: {
+    isActive: () => isPopupMenuActive('statsPositionMenu'),
+    view: new ListView(() =>
+      document.getElementById('statsPositionMenu')
+      .parentNode.children[3].children[1].children),
+    up: function() {
+      this.view.prevOption();
+    },
+    down: function() {
+      this.view.nextOption();
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      clickElement(this.view.current());
+      closeActiveVisibleMenu();
+      setTimeout(() => focusElement('selectStatsPosition'), 250);
+    },
+    back: function() {
+      closeActiveVisibleMenu();
+      focusElement('selectStatsPosition');
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
   AdvancedSettings: {
     view: new ListView(() => [
       'unlockAllFpsBtn',
       'optimizeBitrateBtn',
       'disableWarningsBtn',
       'performanceStatsBtn',
+      'selectStatsPosition',
       'speculativeRfiBtn'
     ]),
     up: function() {
@@ -1952,9 +2100,11 @@ const Views = {
     view: new ListView(() => StreamMenu.model().items.filter((item) => item.enabled).map((item) => streamMenuButtons[item.id])),
     up: function() {
       this.view.prev();
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
     },
     down: function() {
       this.view.next();
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
     },
     left: function() {
       StreamMenu.adjust(streamMenuItemOf(this.view.current()), -1);
@@ -1972,6 +2122,176 @@ const Views = {
     switch: function() {},
     enter: function() {
       mark(this.view.current());
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
+  StreamText: {
+    view: new ListView(() => ['streamTextInput', 'streamTextSend', 'streamTextCancel']),
+    up: function() {
+      if (this.view.index === 1 || this.view.index === 2) {
+        unmark(this.view.current());
+        this.view.index = 0;
+        mark(this.view.current());
+        if (typeof focusElement === 'function') {
+          focusElement(this.view.current());
+        }
+      }
+    },
+    down: function() {
+      if (this.view.index === 0) {
+        if (typeof stopStreamTextEditing === 'function') {
+          stopStreamTextEditing();
+        }
+        unmark(this.view.current());
+        this.view.index = 1;
+        mark(this.view.current());
+      }
+    },
+    left: function() {
+      if (this.view.index === 2) {
+        unmark(this.view.current());
+        this.view.index = 1;
+        mark(this.view.current());
+      }
+    },
+    right: function() {
+      if (this.view.index === 1) {
+        unmark(this.view.current());
+        this.view.index = 2;
+        mark(this.view.current());
+      }
+    },
+    accept: function() {
+      var id = this.view.current();
+      if (id === 'streamTextInput' && typeof startStreamTextEditing === 'function') {
+        startStreamTextEditing();
+      } else if (id === 'streamTextSend' && typeof sendStreamText === 'function') {
+        sendStreamText();
+      } else if (id === 'streamTextCancel' && typeof closeStreamMenuSubpanel === 'function') {
+        closeStreamMenuSubpanel();
+      }
+    },
+    back: function() {
+      if (typeof closeStreamMenuSubpanel === 'function') {
+        closeStreamMenuSubpanel();
+      }
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+    },
+    leave: function() {
+      if (typeof stopStreamTextEditing === 'function') {
+        stopStreamTextEditing();
+      }
+      unmark(this.view.current());
+    },
+  },
+  StreamShortcuts: {
+    view: new ListView(() => [
+      'streamMenuKeyAltEnter',
+      'streamMenuKeyEsc',
+      'streamMenuKeyAltF4',
+      'streamMenuKeyWin',
+      'streamMenuKeyAltTab',
+      'streamMenuShortcutsBack'
+    ]),
+    up: function() {
+      this.view.prev();
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    down: function() {
+      this.view.next();
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    left: function() {},
+    right: function() {},
+    accept: function() {
+      var id = this.view.current();
+      if (id === 'streamMenuShortcutsBack') {
+        if (typeof closeStreamMenuSubpanel === 'function') closeStreamMenuSubpanel();
+      } else if (typeof runStreamShortcut === 'function') {
+        runStreamShortcut(id);
+      }
+    },
+    back: function() {
+      if (typeof closeStreamMenuSubpanel === 'function') closeStreamMenuSubpanel();
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    leave: function() {
+      unmark(this.view.current());
+    },
+  },
+  StreamFKeys: {
+    view: new ListView(() => [
+      'streamMenuKeyF1', 'streamMenuKeyF2', 'streamMenuKeyF3', 'streamMenuKeyF4',
+      'streamMenuKeyF5', 'streamMenuKeyF6', 'streamMenuKeyF7', 'streamMenuKeyF8',
+      'streamMenuKeyF9', 'streamMenuKeyF10', 'streamMenuKeyF11', 'streamMenuKeyF12',
+      'streamMenuFKeysBack'
+    ]),
+    up: function() {
+      if (this.view.index === 12) {
+        unmark(this.view.current());
+        this.view.index = 8;
+        mark(this.view.current());
+      } else if (this.view.index >= 4) {
+        unmark(this.view.current());
+        this.view.index -= 4;
+        mark(this.view.current());
+      }
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    down: function() {
+      if (this.view.index < 8) {
+        unmark(this.view.current());
+        this.view.index += 4;
+        mark(this.view.current());
+      } else if (this.view.index < 12) {
+        unmark(this.view.current());
+        this.view.index = 12;
+        mark(this.view.current());
+      }
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
+    },
+    left: function() {
+      if (this.view.index > 0 && this.view.index < 12 && (this.view.index % 4) !== 0) {
+        unmark(this.view.current());
+        this.view.index -= 1;
+        mark(this.view.current());
+      }
+    },
+    right: function() {
+      if (this.view.index < 11 && ((this.view.index + 1) % 4) !== 0) {
+        unmark(this.view.current());
+        this.view.index += 1;
+        mark(this.view.current());
+      }
+    },
+    accept: function() {
+      var id = this.view.current();
+      if (id === 'streamMenuFKeysBack') {
+        if (typeof closeStreamMenuSubpanel === 'function') closeStreamMenuSubpanel();
+      } else if (typeof runStreamShortcut === 'function') {
+        runStreamShortcut(id);
+      }
+    },
+    back: function() {
+      if (typeof closeStreamMenuSubpanel === 'function') closeStreamMenuSubpanel();
+    },
+    press: function() {},
+    switch: function() {},
+    enter: function() {
+      mark(this.view.current());
+      if (typeof scrollStreamMenuItem === 'function') scrollStreamMenuItem(this.view.current());
     },
     leave: function() {
       unmark(this.view.current());
@@ -2001,6 +2321,11 @@ const Views = {
       resolveElement('goBackBtn').click();
     },
     press: function() {},
+    menu: function() {
+      if (typeof toggleFocusedAppFavorite === 'function') {
+        toggleFocusedAppFavorite();
+      }
+    },
     switch: function() {
       // Bring the current tile to the middle of the row, for example when coming back from the stream
       centerInRow(this.view.current(), 'auto');
@@ -2077,6 +2402,7 @@ const Views = {
       focusElement(this.view.current());
     },
     enter: function() {
+      this.view.index = Views.QuitAppDialog.defaultFocusCancel ? 1 : 0;
       mark(this.view.current());
       setTimeout(() => focusElement(this.view.current()), 100);
     },
@@ -2210,6 +2536,10 @@ const streamMenuButtons = {
   bitrate: 'streamMenuBitrate',
   stats: 'streamMenuStats',
   mouse: 'streamMenuMouse',
+  refresh: 'streamMenuRefresh',
+  text: 'streamMenuText',
+  shortcuts: 'streamMenuShortcuts',
+  fkeys: 'streamMenuFKeys',
   disconnect: 'streamMenuDisconnect',
   quit: 'streamMenuQuit',
 };
@@ -2334,6 +2664,7 @@ const Navigation = (function() {
     push: Stack.push,
     change: Stack.change,
     pop: Stack.pop,
+    current: Stack.get,
     start: State.start,
     stop: State.stop,
     // Makes sure that the next key is not spent on giving the focus back: for a view that opens in the middle of something else

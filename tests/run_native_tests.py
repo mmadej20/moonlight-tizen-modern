@@ -43,10 +43,25 @@ with tempfile.TemporaryDirectory(prefix='moonlight-native-') as output:
         return str(obj)
 
     extra = {
+        'av1_hdr_metadata_tests': ['-Imoonlight-common-c/src'],
+        'controller_mapping_type_tests': ['-Imoonlight-common-c/src'],
+        'fec_repair_tests': ['moonlight-common-c/reedsolomon/rs.c', '-Wno-sign-compare'],
         'http_context_tests': ['libgamestream/http_context.c'],
         'http_buffer_tests': ['libgamestream/http_buffer.c'],
+        'mkcert_tests': ['libgamestream/mkcert.c', '-Wno-deprecated-declarations', '-lcrypto'],
+        'microseconds_platform_tests': ['moonlight-common-c/src/Platform.c', '-Imoonlight-common-c/src', '-Imoonlight-common-c/reedsolomon', '-Imoonlight-common-c/enet/include'],
+        'opus_layout_tests': ['-Imoonlight-common-c/src'],
         'pairing_hex_tests': ['libgamestream/hex_utils.c'],
+        'pairing_verification_tests': [
+            'libgamestream/pairing.c', 'libgamestream/mkcert.c',
+            'libgamestream/hex_utils.c', 'libgamestream/http_buffer.c',
+            'libgamestream/http_context.c',
+            '-Wno-deprecated-declarations', '-Wno-sign-compare', '-lcrypto'
+        ],
         'request_registry_tests': [compile_c('libgamestream/http_context.c')],
+        'rtsp_parser_tests': ['moonlight-common-c/src/RtspParser.c', '-Imoonlight-common-c/src', '-Wno-sign-compare'],
+        'sdp_qos_tests': ['-Imoonlight-common-c/src', '-Imoonlight-common-c/reedsolomon', '-Imoonlight-common-c/enet/include', '-Wno-sign-compare', '-Wno-unused-function'],
+        'video_config_tests': ['-Imoonlight-common-c/src'],
         'diagnostic_log_tests': ['wasm/diagnostic_log.cpp'],
         'web_audio_decode_tests': ['-Iopus/include', '-lopus'],
     }
